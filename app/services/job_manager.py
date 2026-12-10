@@ -27,6 +27,7 @@ from app.core.visualization import (
     generate_all_charts,
     pick_zone_samples,
 )
+from app.services.history_store import HistoryStore
 
 
 class JobManager:
@@ -35,9 +36,11 @@ class JobManager:
     def __init__(self, cache_root: Path) -> None:
         self.cache_root = cache_root
         self.cache_root.mkdir(parents=True, exist_ok=True)
+        self.history = HistoryStore(self.cache_root / "history")
         self._lock = threading.Lock()
         self._cancel_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
+        self._active_run_id: Optional[str] = None
 
         self._state: Dict[str, Any] = {
             "status": "idle",  # idle | running | done | cancelled | error
@@ -250,10 +253,7 @@ class JobManager:
                 "Menghasilkan 5 grafik diagnostik & sampel 3-zona...",
                 overall_percent=94.0,
             )
-            preview_root = self.cache_root / "preview_charts"
-            if preview_root.exists():
-                shutil.rmtree(preview_root, ignore_errors=True)
-            chart_dir = preview_root / run_id
+            chart_dir = self.history.run_charts_dir(run_id)
             chart_paths = generate_all_charts(df_audit, df_summary, cfg, save_dir=chart_dir)
 
             index_by_rel = {r.rel_path: i for i, r in enumerate(records)}
@@ -280,6 +280,7 @@ class JobManager:
             elapsed = round(time.time() - self._job_started_at, 1)
             tot_pass = sum(1 for r in records if r.status in PASS_STATUSES)
             with self._lock:
+                self._active_run_id = run_id
                 self._dataset = dataset
                 self._records = records
                 self._df_audit = df_audit
@@ -288,6 +289,21 @@ class JobManager:
                 self._cfg = cfg
                 self._chart_paths = chart_paths
                 self._zone_samples = zone_payload
+
+            results_snapshot = self.get_results()
+            if results_snapshot is not None:
+                self.history.save_run(
+                    run_id=run_id,
+                    dataset=dataset,
+                    records=records,
+                    results=results_snapshot,
+                    settings=settings,
+                    cfg=cfg,
+                    chart_paths=chart_paths,
+                    elapsed_sec=elapsed,
+                )
+
+            with self._lock:
                 self._state.update(
                     {
                         "status": "done",
@@ -296,7 +312,7 @@ class JobManager:
                         "current": total_imgs,
                         "total": total_imgs,
                         "percent": 100.0,
-                        "message": f"Analisis selesai dalam {elapsed} detik — {tot_pass:,}/{total_imgs:,} citra layak terambil.",
+                        "message": f"Analisis selesai dalam {elapsed} detik — {tot_pass:,}/{total_imgs:,} citra layak terambil (tersimpan ke Riwayat).",
                         "elapsed_sec": elapsed,
                         "eta_sec": 0.0,
                         "has_results": True,
@@ -428,6 +444,9 @@ class JobManager:
             )
 
             elapsed = round(time.time() - self._job_started_at, 1)
+            active_id = self._active_run_id
+            if active_id:
+                self.history.update_export(active_id, outputs)
             with self._lock:
                 self._dataset = dataset
                 self._export_outputs = outputs
@@ -640,3 +659,89 @@ class JobManager:
             if self._dataset:
                 allowed.add(self._dataset.base_out.resolve())
             return allowed
+
+    # =========================================================================
+    # MANAJEMEN RIWAYAT PENGOLAHAN PERSISTEN
+    # =========================================================================
+    def list_history(self, limit: int = 100) -> List[Dict[str, Any]]:
+        return self.history.list_runs(limit=limit)
+
+    def load_from_history(self, run_id: str) -> Optional[Dict[str, Any]]:
+        if self.is_running():
+            raise RuntimeError("Tidak dapat memuat riwayat saat proses sedang berjalan.")
+        payload = self.history.load_run(run_id)
+        if not payload:
+            return None
+
+        ds_raw = payload["dataset"]
+        records = [ImageAudit(**r) for r in payload.get("records", [])]
+        df_audit, df_summary = build_audit_and_summary(records)
+        settings = RunSettings(**payload["settings"])
+        cfg = payload["cfg"]
+        chart_paths = {k: Path(v) for k, v in payload.get("chart_paths", {}).items()}
+        results_stored = payload.get("results", {})
+        export_outputs = results_stored.get("export_outputs")
+
+        dataset = ResolvedDataset(
+            source_path=Path(ds_raw["source_path"]),
+            input_path=Path(ds_raw["input_path"]),
+            base_out=Path(ds_raw["base_out"]),
+            output_path=Path(ds_raw["output_path"]),
+            reject_path=Path(ds_raw["reject_path"]),
+            report_path=Path(ds_raw["report_path"]),
+            dataset_name=ds_raw["dataset_name"],
+            is_archive_input=bool(ds_raw.get("is_archive_input", False)),
+            images=[(Path(r.filepath), r.folder_kelas) for r in records],
+            group_counts=ds_raw.get("group_counts", {}),
+        )
+
+        created_at = payload.get("created_at", "")
+        elapsed = float(payload.get("elapsed_sec", 0.0))
+        tot_all = len(records)
+        tot_pass = sum(1 for r in records if r.status in PASS_STATUSES)
+
+        with self._lock:
+            self._active_run_id = run_id
+            self._dataset = dataset
+            self._records = records
+            self._df_audit = df_audit
+            self._df_summary = df_summary
+            self._settings = settings
+            self._cfg = cfg
+            self._chart_paths = chart_paths
+            self._zone_samples = results_stored.get("zones", {})
+            self._export_outputs = export_outputs
+            self._state.update(
+                {
+                    "status": "done",
+                    "job_type": "analyze",
+                    "run_id": run_id,
+                    "phase": "done",
+                    "phase_label": "Riwayat Dimuat",
+                    "current": tot_all,
+                    "total": tot_all,
+                    "percent": 100.0,
+                    "message": f"Riwayat [{created_at}] — {dataset.dataset_name}: {tot_pass:,}/{tot_all:,} citra layak terambil.",
+                    "speed": 0.0,
+                    "elapsed_sec": elapsed,
+                    "eta_sec": 0.0,
+                    "error": None,
+                    "has_results": True,
+                    "has_export": bool(export_outputs),
+                    "updated_at": time.time(),
+                }
+            )
+        return self.get_results()
+
+    def restore_latest_history(self) -> Optional[Dict[str, Any]]:
+        runs = self.history.list_runs(limit=1)
+        if not runs:
+            return None
+        return self.load_from_history(runs[0]["run_id"])
+
+    def delete_history(self, run_id: str) -> bool:
+        return self.history.delete_run(run_id)
+
+    def clear_history(self) -> None:
+        self.history.clear_all()
+
