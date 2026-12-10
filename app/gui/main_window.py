@@ -113,6 +113,9 @@ class FilterCitraApp(tk.Tk):
         self.var_ratio = tk.StringVar(value="0.0045")
 
         self.var_export_fmt = tk.StringVar(value=EXPORT_FORMATS["zip"])
+        self.var_include_soft = tk.BooleanVar(value=True)
+        self.var_rename_zone = tk.BooleanVar(value=True)
+        self.var_save_before = tk.BooleanVar(value=True)
         self.var_dedup = tk.BooleanVar(value=False)
         self.var_hamming = tk.IntVar(value=2)
         self.var_copy_orig = tk.BooleanVar(value=True)
@@ -261,9 +264,27 @@ class FilterCitraApp(tk.Tk):
 
         ttk.Separator(inner, orient="horizontal").pack(fill="x", pady=8)
 
-        # 4) Opsi Ekspor & Deduplikasi
-        tk.Label(inner, text="4. Opsi Ekspor & Deduplikasi", bg=PALETTE["surface"], fg=PALETTE["ink"], font=FONTS["section"]).pack(anchor="w")
-        tk.Label(inner, text="Format penyimpanan hasil:", bg=PALETTE["surface"], fg=PALETTE["ink_muted"], font=FONTS["small"]).pack(anchor="w", pady=(4, 2))
+        # 4) Opsi Seleksi, Ekspor & Deduplikasi
+        tk.Label(inner, text="4. Opsi Seleksi & Ekspor", bg=PALETTE["surface"], fg=PALETTE["ink"], font=FONTS["section"]).pack(anchor="w")
+
+        ttk.Checkbutton(
+            inner,
+            text="Ambil foto Soft Jelas (LOLOS_SOFT_JELAS)",
+            variable=self.var_include_soft,
+            command=self._on_toggle_include_soft,
+        ).pack(anchor="w", pady=(4, 0))
+        ttk.Checkbutton(
+            inner,
+            text="Nama urut (tajam_001_001, soft_jelas_...)",
+            variable=self.var_rename_zone,
+        ).pack(anchor="w", pady=(3, 0))
+        ttk.Checkbutton(
+            inner,
+            text="Buat arsip sebelum_hasil.zip",
+            variable=self.var_save_before,
+        ).pack(anchor="w", pady=(3, 6))
+
+        tk.Label(inner, text="Format penyimpanan (hasil_seleksi / ditolak):", bg=PALETTE["surface"], fg=PALETTE["ink_muted"], font=FONTS["small"]).pack(anchor="w", pady=(2, 2))
         ttk.Combobox(
             inner,
             textvariable=self.var_export_fmt,
@@ -751,6 +772,9 @@ class FilterCitraApp(tk.Tk):
             custom_min_fft_hf=_f(self.var_fft, 0.015),
             custom_min_ratio=_f(self.var_ratio, 0.0045),
             export_format=EXPORT_LABEL_TO_CODE.get(self.var_export_fmt.get(), "zip"),
+            include_soft_jelas=bool(self.var_include_soft.get()),
+            rename_by_zone=bool(self.var_rename_zone.get()),
+            save_before_archive=bool(self.var_save_before.get()),
             dedup_enabled=bool(self.var_dedup.get()),
             dhash_hamming=int(self.var_hamming.get()),
             copy_original=bool(self.var_copy_orig.get()),
@@ -772,6 +796,12 @@ class FilterCitraApp(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Gagal Memulai Analisis", str(exc))
 
+    def _on_toggle_include_soft(self) -> None:
+        if not self.manager.is_running() and self._results is not None:
+            updated = self.manager.set_include_soft_jelas(bool(self.var_include_soft.get()))
+            if updated:
+                self._load_results()
+
     def _start_export(self) -> None:
         settings = self._collect_settings()
         try:
@@ -779,6 +809,9 @@ class FilterCitraApp(tk.Tk):
                 {
                     "output_base_dir": settings.output_base_dir,
                     "export_format": settings.export_format,
+                    "include_soft_jelas": settings.include_soft_jelas,
+                    "rename_by_zone": settings.rename_by_zone,
+                    "save_before_archive": settings.save_before_archive,
                     "copy_original": settings.copy_original,
                     "resize_max": settings.resize_max,
                     "jpeg_quality": settings.jpeg_quality,
@@ -870,7 +903,8 @@ class FilterCitraApp(tk.Tk):
         self._kpi_labels["pass"][1].configure(text=f"{k['persen_terambil']}% dari total")
 
         self._kpi_labels["split"][0].configure(text=f"{_fmt_num(k['lolos_tajam'])} / {_fmt_num(k['lolos_soft'])}")
-        self._kpi_labels["split"][1].configure(text="Tajam / Soft tetap diambil")
+        soft_note = "Tajam + Soft diambil" if res.get("include_soft_jelas", True) else "Hanya Tajam (Soft tidak diambil)"
+        self._kpi_labels["split"][1].configure(text=soft_note)
 
         self._kpi_labels["reject"][0].configure(text=_fmt_num(k["total_ditolak"]))
         self._kpi_labels["reject"][1].configure(text=f"{k['persen_ditolak']}% ditolak")
@@ -912,8 +946,19 @@ class FilterCitraApp(tk.Tk):
         # Banner hasil ekspor
         self._export_outputs = res.get("export_outputs")
         if self._export_outputs:
-            main_out = self._export_outputs.get("output_zip") or self._export_outputs.get("output_dir") or ""
-            self.lbl_export_info.configure(text=f"Tersimpan: {main_out}")
+            files_created = [
+                Path(p).name
+                for key in ("output_zip", "before_zip", "reject_zip", "output_dir")
+                for p in [self._export_outputs.get(key)]
+                if p
+            ]
+            folder_loc = Path(
+                self._export_outputs.get("output_zip")
+                or self._export_outputs.get("output_dir")
+                or self._export_outputs.get("report_dir")
+                or ""
+            ).parent
+            self.lbl_export_info.configure(text=f"Tersimpan di {folder_loc}: {', '.join(files_created)}")
             self.frm_export_banner.pack(fill="x", pady=(0, 10), before=self.notebook)
         else:
             self.frm_export_banner.pack_forget()
@@ -933,6 +978,9 @@ class FilterCitraApp(tk.Tk):
             if restored:
                 if restored.get("source_path"):
                     self.var_input.set(restored["source_path"])
+                self.var_include_soft.set(bool(restored.get("include_soft_jelas", True)))
+                self.var_rename_zone.set(bool(restored.get("rename_by_zone", True)))
+                self.var_save_before.set(bool(restored.get("save_before_archive", True)))
                 self._load_results()
         except Exception:
             pass
@@ -982,6 +1030,9 @@ class FilterCitraApp(tk.Tk):
                 return
             if res.get("source_path"):
                 self.var_input.set(res["source_path"])
+            self.var_include_soft.set(bool(res.get("include_soft_jelas", True)))
+            self.var_rename_zone.set(bool(res.get("rename_by_zone", True)))
+            self.var_save_before.set(bool(res.get("save_before_archive", True)))
             self._load_results()
             self.notebook.select(0)
         except Exception as exc:
