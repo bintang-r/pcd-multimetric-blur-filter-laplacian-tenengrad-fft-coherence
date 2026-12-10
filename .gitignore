@@ -7,6 +7,10 @@ __pycache__/
 venv/
 env/
 
+# PyInstaller build artifacts
+build/
+dist/
+
 # Local runtime cache / temp extraction / exports
 .work_cache/
 _extracted_input/
