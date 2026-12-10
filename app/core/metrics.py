@@ -1,0 +1,342 @@
+"""Mesin Deteksi Blur & Ketajaman Multi-Metrik (6 Metrik + Keputusan 3-Zona + Deduplikasi)."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import numpy as np
+import pandas as pd
+from PIL import Image, ImageOps
+from scipy.ndimage import convolve, sobel
+
+from app.config import PASS_STATUSES
+
+LAP_KERNEL = np.array(
+    [
+        [0.0, 1.0, 0.0],
+        [1.0, -4.0, 1.0],
+        [0.0, 1.0, 0.0],
+    ],
+    dtype=np.float32,
+)
+
+
+@dataclass
+class ImageAudit:
+    filepath: str
+    rel_path: str
+    filename: str
+    folder_kelas: str
+    width: int = 0
+    height: int = 0
+    file_size_kb: float = 0.0
+    md5: str = ""
+    dhash: int = 0
+    # Metrik pencahayaan & kontras
+    brightness: float = 0.0
+    contrast: float = 0.0
+    # 6 Metrik ketajaman & deteksi blur
+    lap_var: float = 0.0
+    tenengrad: float = 0.0
+    patch_lap_top25: float = 0.0
+    patch_ten_top25: float = 0.0
+    coherence: float = 0.0
+    lap_ten_ratio: float = 0.0
+    fft_hf_ratio: float = 0.0
+    # Skor gabungan (0-100) & Keputusan 3-Zona
+    quality_score: float = 0.0
+    status: str = "PENDING"
+    alasan: str = ""
+
+
+def compute_dhash(gray_pil: Image.Image, hash_size: int = 8) -> int:
+    """Hitung 64-bit Perceptual Difference Hash (dHash) untuk deteksi near-duplicate."""
+    small = gray_pil.resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
+    arr = np.asarray(small, dtype=np.int16)
+    diff = arr[:, 1:] > arr[:, :-1]
+    bits = 0
+    for bit in diff.flatten():
+        bits = (bits << 1) | int(bit)
+    return bits
+
+
+def compute_quality_score(
+    patch_lap: float,
+    patch_ten: float,
+    fft_hf: float,
+    coherence: float,
+    lap_ten_ratio: float,
+) -> float:
+    """Skor kualitas gabungan 0..100 untuk perangkingan & grafik distribusi."""
+    s_lap = min(math.log1p(max(patch_lap, 0.0)) / math.log1p(2500.0), 1.0)
+    s_ten = min(math.log1p(max(patch_ten, 0.0)) / math.log1p(45000.0), 1.0)
+    s_fft = min(max(fft_hf, 0.0) / 0.30, 1.0)
+    s_rat = min(max(lap_ten_ratio, 0.0) / 0.045, 1.0)
+    coh_penalty = max(0.0, (coherence - 0.55) / 0.45) * 0.35
+    raw = (0.30 * s_lap + 0.25 * s_ten + 0.30 * s_fft + 0.15 * s_rat) - coh_penalty
+    return round(max(0.0, min(1.0, raw)) * 100.0, 2)
+
+
+def judge_image(rec: ImageAudit, cfg: dict) -> Tuple[str, str]:
+    """Keputusan 3-Zona: TOLAK_* vs LOLOS_SOFT_JELAS vs LOLOS_TAJAM."""
+    short_side = min(rec.width, rec.height)
+    if short_side < cfg["min_dim"]:
+        return (
+            "TOLAK_RESOLUSI",
+            f"Resolusi terlalu kecil ({rec.width}x{rec.height} < {int(cfg['min_dim'])}px)",
+        )
+
+    if (
+        rec.brightness < cfg["min_brightness"]
+        or rec.brightness > cfg["max_brightness"]
+        or rec.contrast < cfg["min_contrast"]
+    ):
+        return (
+            "TOLAK_PENCAHAYAAN",
+            f"Terlalu gelap/silau/polos (bright={rec.brightness:.1f}, std={rec.contrast:.1f})",
+        )
+
+    # 1) Motion Blur / Sapuan Searah (dengan guard agar garis tajam sejajar tidak salah tolak)
+    is_extreme_motion = rec.coherence > cfg["extreme_coherence"]
+    is_guarded_motion = rec.coherence > cfg["max_coherence"] and (
+        rec.lap_ten_ratio < cfg["motion_ratio_guard"]
+        or rec.fft_hf_ratio < cfg["motion_fft_guard"]
+    )
+    if is_extreme_motion or is_guarded_motion:
+        return (
+            "TOLAK_MOTION_BLUR",
+            f"Motion blur / searah (coh={rec.coherence:.2f}, ratio={rec.lap_ten_ratio:.4f}, fft={rec.fft_hf_ratio:.3f})",
+        )
+
+    # 2) Tersapu / Smeared menyeluruh
+    if rec.lap_ten_ratio < cfg["min_ratio"] and rec.patch_lap_top25 < cfg["min_patch_lap"] * 2.0:
+        return (
+            "TOLAK_MOTION_BLUR",
+            f"Citra tersapu/smeared (ratio={rec.lap_ten_ratio:.4f}, patch_lap={rec.patch_lap_top25:.1f})",
+        )
+
+    # 3) Defocus / Blur Parah Total
+    if rec.tenengrad < cfg["min_tenengrad"] and rec.patch_ten_top25 < cfg["min_patch_tenengrad"]:
+        return (
+            "TOLAK_BLUR_PARAH",
+            f"Blur parah/buram (ten={rec.tenengrad:.0f}, patch_ten={rec.patch_ten_top25:.0f})",
+        )
+
+    if rec.patch_lap_top25 < cfg["min_patch_lap"] and rec.fft_hf_ratio < cfg["min_fft_hf"]:
+        return (
+            "TOLAK_BLUR_PARAH",
+            f"Out-of-focus berat (patch_lap={rec.patch_lap_top25:.1f}, fft_hf={rec.fft_hf_ratio:.4f})",
+        )
+
+    if rec.fft_hf_ratio < cfg["min_fft_hf"] * 0.45 and rec.patch_lap_top25 < cfg["min_patch_lap"] * 2.2:
+        return (
+            "TOLAK_BLUR_PARAH",
+            f"Spektrum detail sangat rendah (fft_hf={rec.fft_hf_ratio:.4f}, patch_lap={rec.patch_lap_top25:.1f})",
+        )
+
+    # 4) LOLOS: pisahkan TAJAM vs SOFT_JELAS (keduanya tetap terambil)
+    is_sharp = (
+        rec.patch_lap_top25 >= cfg["sharp_patch_lap"]
+        and rec.patch_ten_top25 >= cfg["sharp_patch_ten"]
+        and rec.fft_hf_ratio >= cfg["sharp_fft_hf"]
+        and rec.coherence <= cfg["max_coherence"] - 0.08
+    )
+    if is_sharp:
+        return "LOLOS_TAJAM", "Tajam & jelas"
+    return "LOLOS_SOFT_JELAS", "Agak soft/bokeh namun masih jelas dilihat (Tetap Terambil)"
+
+
+def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> ImageAudit:
+    """Evaluasi 1 citra secara lengkap & thread-safe dengan 6 metrik fusi."""
+    path, folder_kelas = item
+    rel_path = path.relative_to(root_dir).as_posix()
+    rec = ImageAudit(
+        filepath=str(path),
+        rel_path=rel_path,
+        filename=path.name,
+        folder_kelas=folder_kelas,
+    )
+
+    try:
+        raw_bytes = path.read_bytes()
+        rec.file_size_kb = round(len(raw_bytes) / 1024.0, 2)
+        if cfg["dedup_enabled"]:
+            rec.md5 = hashlib.md5(raw_bytes).hexdigest()
+    except Exception as exc:
+        rec.status = "TOLAK_RUSAK"
+        rec.alasan = f"Gagal baca file: {exc}"
+        return rec
+
+    try:
+        with Image.open(path) as im:
+            im = ImageOps.exif_transpose(im)
+            im.load()
+            w, h = im.size
+            rec.width, rec.height = w, h
+            gray = im.convert("L")
+
+            if cfg["dedup_enabled"]:
+                rec.dhash = compute_dhash(gray, hash_size=8)
+
+            # Resize proporsional (aspect-preserving)
+            max_side = int(cfg["eval_max_side"])
+            scale = max_side / max(w, h, 1)
+            nw = max(32, int(round(w * scale)))
+            nh = max(32, int(round(h * scale)))
+            arr = np.asarray(gray.resize((nw, nh), Image.Resampling.BILINEAR), dtype=np.float32)
+
+            rec.brightness = float(np.mean(arr))
+            rec.contrast = float(np.std(arr))
+
+            # 1) Global Variance of Laplacian
+            lap = convolve(arr, LAP_KERNEL, mode="reflect")
+            rec.lap_var = float(np.var(lap))
+
+            # 2) Global Tenengrad (Sobel) & Structure Tensor Coherence
+            gx = sobel(arr, axis=1)
+            gy = sobel(arr, axis=0)
+            g2 = gx * gx + gy * gy
+            rec.tenengrad = float(np.mean(g2))
+
+            jxx = float(np.mean(gx * gx))
+            jyy = float(np.mean(gy * gy))
+            jxy = float(np.mean(gx * gy))
+            tr = jxx + jyy
+            disc = float(np.sqrt(max((jxx - jyy) ** 2 / 4.0 + jxy**2, 0.0)))
+            rec.coherence = float((2.0 * disc) / (tr + 1e-9))
+            rec.lap_ten_ratio = float(rec.lap_var / (rec.tenengrad + 1e-9))
+
+            # 3) ROI Patch Sharpness Top-25% (Grid 4x4)
+            ph, pw = max(8, nh // 4), max(8, nw // 4)
+            p_laps: List[float] = []
+            p_tens: List[float] = []
+            for r in range(4):
+                r0 = r * ph
+                r1 = nh if r == 3 else (r + 1) * ph
+                for c in range(4):
+                    c0 = c * pw
+                    c1 = nw if c == 3 else (c + 1) * pw
+                    p_laps.append(float(np.var(lap[r0:r1, c0:c1])))
+                    p_tens.append(float(np.mean(g2[r0:r1, c0:c1])))
+            p_laps.sort(reverse=True)
+            p_tens.sort(reverse=True)
+            rec.patch_lap_top25 = float(np.mean(p_laps[:4]))
+            rec.patch_ten_top25 = float(np.mean(p_tens[:4]))
+
+            # 4) 2D FFT High-Frequency Energy Ratio (Hann window)
+            win = np.outer(np.hanning(nh), np.hanning(nw)).astype(np.float32)
+            fft2 = np.fft.fftshift(np.fft.fft2((arr - rec.brightness) * win))
+            mag2 = np.abs(fft2) ** 2
+            cy, cx = nh // 2, nw // 2
+            yy, xx = np.ogrid[:nh, :nw]
+            rad = np.sqrt(((yy - cy) / (nh / 2.0)) ** 2 + ((xx - cx) / (nw / 2.0)) ** 2)
+            tot_e = float(np.sum(mag2)) + 1e-9
+            rec.fft_hf_ratio = float(np.sum(mag2[rad > 0.15]) / tot_e)
+
+            # 5) Skor Kualitas Gabungan & Keputusan 3-Zona
+            rec.quality_score = compute_quality_score(
+                rec.patch_lap_top25,
+                rec.patch_ten_top25,
+                rec.fft_hf_ratio,
+                rec.coherence,
+                rec.lap_ten_ratio,
+            )
+            rec.status, rec.alasan = judge_image(rec, cfg)
+
+    except Exception as exc:
+        rec.status = "TOLAK_RUSAK"
+        rec.alasan = f"Citra korup/tidak valid: {exc}"
+
+    return rec
+
+
+def apply_optional_deduplication(records: List[ImageAudit], hamming_thresh: int) -> None:
+    """Buang duplikat eksak (MD5) & near-duplicate visual (dHash) per folder/kelas."""
+    candidates = [r for r in records if r.status in PASS_STATUSES]
+    candidates.sort(key=lambda x: x.quality_score, reverse=True)
+
+    seen_md5_by_group: Dict[str, set[str]] = {}
+    buckets_by_group: Dict[str, List[Dict[int, List[int]]]] = {}
+
+    for r in candidates:
+        g = r.folder_kelas
+        seen_md5 = seen_md5_by_group.setdefault(g, set())
+        if r.md5 and r.md5 in seen_md5:
+            r.status = "TOLAK_DUPLIKAT"
+            r.alasan = "Duplikat eksak (MD5 identik)"
+            continue
+
+        buckets = buckets_by_group.setdefault(g, [{}, {}, {}, {}])
+        h = r.dhash
+        is_near_dup = False
+        if hamming_thresh >= 0:
+            bands = [(h >> (16 * b)) & 0xFFFF for b in range(4)]
+            checked = set()
+            for b in range(4):
+                for existing_h in buckets[b].get(bands[b], []):
+                    if existing_h in checked:
+                        continue
+                    checked.add(existing_h)
+                    if (h ^ existing_h).bit_count() <= hamming_thresh:
+                        is_near_dup = True
+                        break
+                if is_near_dup:
+                    break
+
+        if is_near_dup:
+            r.status = "TOLAK_DUPLIKAT"
+            r.alasan = f"Near-duplicate visual (dHash Hamming <= {hamming_thresh})"
+            continue
+
+        if r.md5:
+            seen_md5.add(r.md5)
+        for b in range(4):
+            key = (h >> (16 * b)) & 0xFFFF
+            buckets[b].setdefault(key, []).append(h)
+
+
+def build_audit_and_summary(records: List[ImageAudit]) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Bangun DataFrame detail audit dan ringkasan per folder/kelas."""
+    df_audit = pd.DataFrame([asdict(r) for r in records])
+    summary_rows = []
+
+    for folder, grp in df_audit.groupby("folder_kelas", sort=True):
+        n_tot = len(grp)
+        n_tajam = int((grp["status"] == "LOLOS_TAJAM").sum())
+        n_soft = int((grp["status"] == "LOLOS_SOFT_JELAS").sum())
+        n_lolos = n_tajam + n_soft
+        n_blur = int((grp["status"] == "TOLAK_BLUR_PARAH").sum())
+        n_motion = int((grp["status"] == "TOLAK_MOTION_BLUR").sum())
+        n_cahaya = int((grp["status"] == "TOLAK_PENCAHAYAAN").sum())
+        n_res = int((grp["status"] == "TOLAK_RESOLUSI").sum())
+        n_dup = int((grp["status"] == "TOLAK_DUPLIKAT").sum())
+        n_rusak = int((grp["status"] == "TOLAK_RUSAK").sum())
+        n_tolak = n_tot - n_lolos
+        valid_all = grp[grp["status"] != "TOLAK_RUSAK"]
+        valid_pass = grp[grp["status"].isin(PASS_STATUSES)]
+        summary_rows.append(
+            {
+                "Folder_Kelas": folder,
+                "Sebelum": n_tot,
+                "Lolos_Tajam": n_tajam,
+                "Lolos_Soft_Jelas": n_soft,
+                "Total_Terambil": n_lolos,
+                "Persen_Terambil": round(n_lolos * 100.0 / max(n_tot, 1), 1),
+                "Tolak_Blur_Parah": n_blur,
+                "Tolak_Motion_Blur": n_motion,
+                "Tolak_Cahaya": n_cahaya,
+                "Tolak_Resolusi": n_res,
+                "Tolak_Duplikat": n_dup,
+                "Tolak_Rusak": n_rusak,
+                "Total_Ditolak": n_tolak,
+                "Skor_Sebelum": round(float(valid_all["quality_score"].mean()), 1) if len(valid_all) else 0.0,
+                "Skor_Sesudah": round(float(valid_pass["quality_score"].mean()), 1) if len(valid_pass) else 0.0,
+            }
+        )
+
+    df_summary = pd.DataFrame(summary_rows)
+    return df_audit, df_summary
