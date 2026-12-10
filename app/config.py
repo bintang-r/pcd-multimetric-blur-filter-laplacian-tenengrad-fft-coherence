@@ -12,6 +12,11 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 ARCHIVE_EXTS = {".zip", ".rar", ".7z"}
 PASS_STATUSES = {"LOLOS_TAJAM", "LOLOS_SOFT_JELAS"}
 
+
+def get_pass_statuses(include_soft_jelas: bool = True) -> set[str]:
+    """Kembalikan himpunan status yang dianggap terambil sesuai opsi Soft Jelas."""
+    return {"LOLOS_TAJAM", "LOLOS_SOFT_JELAS"} if include_soft_jelas else {"LOLOS_TAJAM"}
+
 EXPORT_FORMATS = {
     "zip": "Hanya ZIP (Tercepat)",
     "both": "ZIP + Folder",
@@ -91,6 +96,9 @@ class RunSettings:
     custom_min_fft_hf: float = 0.015
     custom_min_ratio: float = 0.0045
     export_format: str = "zip"  # "zip" | "both" | "folder"
+    include_soft_jelas: bool = True
+    rename_by_zone: bool = True
+    save_before_archive: bool = True
     dedup_enabled: bool = False
     dhash_hamming: int = 2
     copy_original: bool = True
@@ -120,4 +128,5 @@ class RunSettings:
         cfg["eval_max_side"] = 320
         cfg["dedup_enabled"] = bool(self.dedup_enabled)
         cfg["dhash_hamming"] = int(self.dhash_hamming)
+        cfg["include_soft_jelas"] = bool(self.include_soft_jelas)
         return cfg

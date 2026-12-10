@@ -19,12 +19,21 @@ class JobCancelledError(Exception):
     """Dilempar saat pengguna menghentikan proses yang sedang berjalan."""
 
 
+GENERATED_NAMES = {
+    "hasil_seleksi",
+    "sebelum_hasil",
+    "ditolak",
+    "laporan_seleksi",
+}
+
+
 @dataclass
 class ResolvedDataset:
     source_path: Path
     input_path: Path
     base_out: Path
     output_path: Path
+    before_path: Path
     reject_path: Path
     report_path: Path
     dataset_name: str
@@ -186,6 +195,7 @@ def resolve_input_source(
             for p in source_path.rglob("*")
             if p.is_file()
             and p.suffix.lower() in IMAGE_EXTS
+            and not any(part in GENERATED_NAMES for part in p.parts)
             and "_hasil_seleksi" not in str(p)
             and "_ditolak_blur" not in str(p)
             and "_laporan_seleksi" not in str(p)
@@ -196,6 +206,7 @@ def resolve_input_source(
                 for p in source_path.iterdir()
                 if p.is_file()
                 and p.suffix.lower() in ARCHIVE_EXTS
+                and p.stem.lower() not in GENERATED_NAMES
                 and not p.stem.endswith(("_hasil_seleksi", "_ditolak_blur", "_laporan_seleksi"))
                 and p.stat().st_size > 0
             )
@@ -254,15 +265,16 @@ def resolve_input_source(
         if output_base_dir.strip()
         else (suggested_out_base or source_path.parent)
     )
-    output_path = base_out / f"{dataset_name}_hasil_seleksi"
-    reject_path = base_out / f"{dataset_name}_ditolak_blur"
-    report_path = base_out / f"{dataset_name}_laporan_seleksi"
+    output_path = base_out / "hasil_seleksi"
+    before_path = base_out / "sebelum_hasil"
+    reject_path = base_out / "ditolak"
+    report_path = base_out / "laporan_seleksi"
 
     _check_cancel(cancel_event)
     if on_progress:
         on_progress("discover", 0, 1, f"Memindai struktur folder citra di {input_path.name}...")
 
-    images = discover_images(input_path, ignore_dirs={output_path, reject_path, report_path})
+    images = discover_images(input_path, ignore_dirs={output_path, before_path, reject_path, report_path})
     if not images:
         raise RuntimeError(f"Tidak ada file gambar ditemukan di lokasi: {input_path}")
 
@@ -283,6 +295,7 @@ def resolve_input_source(
         input_path=input_path,
         base_out=base_out,
         output_path=output_path,
+        before_path=before_path,
         reject_path=reject_path,
         report_path=report_path,
         dataset_name=dataset_name,

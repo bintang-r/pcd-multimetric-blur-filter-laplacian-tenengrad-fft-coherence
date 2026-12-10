@@ -13,7 +13,7 @@ import pandas as pd
 from PIL import Image, ImageOps
 from scipy.ndimage import convolve, sobel
 
-from app.config import PASS_STATUSES
+from app.config import get_pass_statuses
 
 LAP_KERNEL = np.array(
     [
@@ -254,9 +254,14 @@ def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> 
     return rec
 
 
-def apply_optional_deduplication(records: List[ImageAudit], hamming_thresh: int) -> None:
+def apply_optional_deduplication(
+    records: List[ImageAudit],
+    hamming_thresh: int,
+    include_soft_jelas: bool = True,
+) -> None:
     """Buang duplikat eksak (MD5) & near-duplicate visual (dHash) per folder/kelas."""
-    candidates = [r for r in records if r.status in PASS_STATUSES]
+    pass_statuses = get_pass_statuses(include_soft_jelas)
+    candidates = [r for r in records if r.status in pass_statuses]
     candidates.sort(key=lambda x: x.quality_score, reverse=True)
 
     seen_md5_by_group: Dict[str, set[str]] = {}
@@ -299,8 +304,12 @@ def apply_optional_deduplication(records: List[ImageAudit], hamming_thresh: int)
             buckets[b].setdefault(key, []).append(h)
 
 
-def build_audit_and_summary(records: List[ImageAudit]) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Bangun DataFrame detail audit dan ringkasan per folder/kelas."""
+def build_audit_and_summary(
+    records: List[ImageAudit],
+    include_soft_jelas: bool = True,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Bangun DataFrame detail audit dan ringkasan per folder/kelas sesuai opsi Soft Jelas."""
+    pass_statuses = get_pass_statuses(include_soft_jelas)
     df_audit = pd.DataFrame([asdict(r) for r in records])
     summary_rows = []
 
@@ -308,7 +317,7 @@ def build_audit_and_summary(records: List[ImageAudit]) -> Tuple[pd.DataFrame, pd
         n_tot = len(grp)
         n_tajam = int((grp["status"] == "LOLOS_TAJAM").sum())
         n_soft = int((grp["status"] == "LOLOS_SOFT_JELAS").sum())
-        n_lolos = n_tajam + n_soft
+        n_lolos = n_tajam + n_soft if include_soft_jelas else n_tajam
         n_blur = int((grp["status"] == "TOLAK_BLUR_PARAH").sum())
         n_motion = int((grp["status"] == "TOLAK_MOTION_BLUR").sum())
         n_cahaya = int((grp["status"] == "TOLAK_PENCAHAYAAN").sum())
@@ -317,7 +326,7 @@ def build_audit_and_summary(records: List[ImageAudit]) -> Tuple[pd.DataFrame, pd
         n_rusak = int((grp["status"] == "TOLAK_RUSAK").sum())
         n_tolak = n_tot - n_lolos
         valid_all = grp[grp["status"] != "TOLAK_RUSAK"]
-        valid_pass = grp[grp["status"].isin(PASS_STATUSES)]
+        valid_pass = grp[grp["status"].isin(pass_statuses)]
         summary_rows.append(
             {
                 "Folder_Kelas": folder,

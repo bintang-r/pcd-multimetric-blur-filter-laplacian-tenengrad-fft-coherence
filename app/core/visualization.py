@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageOps
 
-from app.config import PASS_STATUSES
+from app.config import PASS_STATUSES, get_pass_statuses
 from app.core.metrics import ImageAudit
 
 _PLOT_LOCK = threading.Lock()
@@ -65,10 +65,14 @@ def generate_all_charts(
     df_s: pd.DataFrame,
     cfg: dict,
     save_dir: Path,
+    include_soft_jelas: Optional[bool] = None,
 ) -> Dict[str, Path]:
     """Hasilkan 5 grafik diagnostik PNG dan kembalikan peta nama -> path file."""
     save_dir.mkdir(parents=True, exist_ok=True)
     saved: Dict[str, Path] = {}
+    if include_soft_jelas is None:
+        include_soft_jelas = bool(cfg.get("include_soft_jelas", True))
+    pass_statuses = get_pass_statuses(include_soft_jelas)
 
     with _PLOT_LOCK:
         plt.rcParams.update(
@@ -86,7 +90,7 @@ def generate_all_charts(
         tot_seb = int(df_s["Sebelum"].sum())
         tot_tajam = int(df_s["Lolos_Tajam"].sum())
         tot_soft = int(df_s["Lolos_Soft_Jelas"].sum())
-        tot_ses = tot_tajam + tot_soft
+        tot_ses = int(df_s["Total_Terambil"].sum())
         tot_tlk = tot_seb - tot_ses
         pct_ses = tot_ses * 100.0 / max(tot_seb, 1)
         pct_tlk = tot_tlk * 100.0 / max(tot_seb, 1)
@@ -119,11 +123,18 @@ def generate_all_charts(
                 color="#142219",
             )
 
+        soft_lbl = (
+            f"Terambil: Soft Jelas\n{tot_soft:,} ({pct_soft:.1f}%)"
+            if include_soft_jelas
+            else f"Soft (Tidak Diambil)\n{tot_soft:,} ({pct_soft:.1f}%)"
+        )
+        tot_tlk_nonsoft = tot_seb - tot_tajam - tot_soft
+        pct_tlk_nonsoft = tot_tlk_nonsoft * 100.0 / max(tot_seb, 1)
         pie_vals, pie_labels, pie_colors = [], [], []
         for v, lbl, col in [
             (tot_tajam, f"Terambil: Tajam\n{tot_tajam:,} ({pct_tajam:.1f}%)", "#157A4B"),
-            (tot_soft, f"Terambil: Soft Jelas\n{tot_soft:,} ({pct_soft:.1f}%)", "#C47F00"),
-            (tot_tlk, f"Ditolak\n{tot_tlk:,} ({pct_tlk:.1f}%)", "#C8322B"),
+            (tot_soft, soft_lbl, "#C47F00"),
+            (tot_tlk_nonsoft, f"Ditolak Blur/Rusak\n{tot_tlk_nonsoft:,} ({pct_tlk_nonsoft:.1f}%)", "#C8322B"),
         ]:
             if v > 0:
                 pie_vals.append(v)
@@ -305,8 +316,8 @@ def generate_all_charts(
             # 5) Distribusi Skor Kualitas (0-100)
             p5 = save_dir / "grafik_05_distribusi_skor_kualitas.png"
             fig, ax = plt.subplots(figsize=(11.5, 4.8), dpi=150)
-            pass_df = valid[valid["status"].isin(PASS_STATUSES)]
-            rej_df = valid[~valid["status"].isin(PASS_STATUSES)]
+            pass_df = valid[valid["status"].isin(pass_statuses)]
+            rej_df = valid[~valid["status"].isin(pass_statuses)]
 
             ax.hist(valid["quality_score"], bins=40, range=(0, 100), alpha=0.35, color="#94A3B8", label=f"Data Sebelum ({len(valid):,} | 100%)")
             ax.hist(pass_df["quality_score"], bins=40, range=(0, 100), alpha=0.65, color="#157A4B", label=f"Data Sesudah / Terambil ({len(pass_df):,} | {len(pass_df)*100/max(len(valid),1):.1f}%)")
