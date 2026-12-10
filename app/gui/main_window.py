@@ -90,10 +90,12 @@ class FilterCitraApp(tk.Tk):
         self._record_page: int = 1
         self._record_total_pages: int = 1
         self._current_rows_by_iid: Dict[str, Dict[str, Any]] = {}
+        self._history_by_iid: Dict[str, Dict[str, Any]] = {}
         self._export_outputs: Optional[Dict[str, Optional[str]]] = None
 
         self._init_vars()
         self._build_layout()
+        self._restore_last_session()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(180, self._poll_status)
 
@@ -404,7 +406,7 @@ class FilterCitraApp(tk.Tk):
             sub_lbl.pack(anchor="w")
             self._kpi_labels[key] = (val_lbl, sub_lbl)
 
-        # Notebook 4 Tab
+        # Notebook 5 Tab
         self.notebook = ttk.Notebook(ws)
         self.notebook.pack(fill="both", expand=True)
 
@@ -412,6 +414,7 @@ class FilterCitraApp(tk.Tk):
         self._build_tab_charts()
         self._build_tab_zones()
         self._build_tab_records()
+        self._build_tab_history()
 
     # -------------------------------------------------------------------------
     # TAB 1: RINGKASAN & TABEL
@@ -623,6 +626,57 @@ class FilterCitraApp(tk.Tk):
         self.lbl_page.pack(side="right")
         self.btn_prev_page = ttk.Button(foot, text="Sebelumnya", style="Outline.TButton", command=self._prev_page)
         self.btn_prev_page.pack(side="right")
+
+    # -------------------------------------------------------------------------
+    # TAB 5: RIWAYAT PROSES (PERSISTEN ANTAR SESI)
+    # -------------------------------------------------------------------------
+    def _build_tab_history(self) -> None:
+        tab = tk.Frame(self.notebook, bg=PALETTE["surface"], padx=12, pady=12)
+        self.notebook.add(tab, text="Riwayat Proses")
+
+        bar = tk.Frame(tab, bg=PALETTE["surface"])
+        bar.pack(fill="x", pady=(0, 8))
+
+        ttk.Button(bar, text="Muat Hasil Terpilih", style="Primary.TButton", command=self._load_selected_history).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Buka Output / Laporan", style="Outline.TButton", command=self._open_selected_history_output).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Hapus Terpilih", style="Outline.TButton", command=self._delete_selected_history).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Bersihkan Semua", style="Outline.TButton", command=self._clear_all_history).pack(side="left")
+
+        self.lbl_hist_count = tk.Label(bar, text="0 riwayat tersimpan", bg=PALETTE["surface"], fg=PALETTE["ink_muted"], font=FONTS["mono"])
+        self.lbl_hist_count.pack(side="right")
+
+        tk.Label(
+            tab,
+            text="Setiap proses analisis & ekspor otomatis tersimpan. Klik 2x baris riwayat untuk membuka kembali tabel, 5 grafik, dan pratinjau 3-zona.",
+            bg=PALETTE["surface"],
+            fg=PALETTE["ink_muted"],
+            font=FONTS["small"],
+        ).pack(anchor="w", pady=(0, 8))
+
+        wrap = tk.Frame(tab, bg=PALETTE["surface"])
+        wrap.pack(fill="both", expand=True)
+
+        cols = ("waktu", "dataset", "preset", "awal", "terambil", "ditolak", "ekspor", "sumber")
+        self.tree_history = ttk.Treeview(wrap, columns=cols, show="headings")
+        col_specs = [
+            ("waktu", "Waktu Proses", 135, "w"),
+            ("dataset", "Dataset", 160, "w"),
+            ("preset", "Preset", 125, "w"),
+            ("awal", "Awal", 65, "e"),
+            ("terambil", "Terambil (%)", 105, "e"),
+            ("ditolak", "Ditolak", 65, "e"),
+            ("ekspor", "Ekspor", 95, "w"),
+            ("sumber", "Lokasi Sumber", 210, "w"),
+        ]
+        for cid, txt, w, anc in col_specs:
+            self.tree_history.heading(cid, text=txt, anchor=anc)
+            self.tree_history.column(cid, width=w, anchor=anc, stretch=(cid == "sumber"))
+
+        h_vsb = ttk.Scrollbar(wrap, orient="vertical", command=self.tree_history.yview)
+        self.tree_history.configure(yscrollcommand=h_vsb.set)
+        self.tree_history.pack(side="left", fill="both", expand=True)
+        h_vsb.pack(side="right", fill="y")
+        self.tree_history.bind("<Double-1>", lambda _e: self._load_selected_history())
 
     # =========================================================================
     # INTERAKSI KONTROL & DIALOG NATIVE
@@ -867,6 +921,99 @@ class FilterCitraApp(tk.Tk):
         self._render_active_chart()
         self._render_zone_gallery()
         self._refresh_records(reset_page=True)
+        self._refresh_history_list()
+
+    # =========================================================================
+    # RIWAYAT PENGOLAHAN PERSISTEN
+    # =========================================================================
+    def _restore_last_session(self) -> None:
+        self._refresh_history_list()
+        try:
+            restored = self.manager.restore_latest_history()
+            if restored:
+                if restored.get("source_path"):
+                    self.var_input.set(restored["source_path"])
+                self._load_results()
+        except Exception:
+            pass
+
+    def _refresh_history_list(self) -> None:
+        runs = self.manager.list_history(limit=100)
+        self.lbl_hist_count.configure(text=f"{len(runs)} riwayat tersimpan")
+        for iid in self.tree_history.get_children():
+            self.tree_history.delete(iid)
+        self._history_by_iid.clear()
+
+        for run in runs:
+            preset_short = run["preset"].split(" (")[0]
+            ekspor_lbl = "Sudah ekspor" if run["exported"] else "Dry-run"
+            iid = self.tree_history.insert(
+                "",
+                "end",
+                values=(
+                    run["created_at"],
+                    run["dataset_name"],
+                    preset_short,
+                    _fmt_num(run["total_sebelum"]),
+                    f"{_fmt_num(run['total_terambil'])} ({run['persen_terambil']}%)",
+                    _fmt_num(run["total_ditolak"]),
+                    ekspor_lbl,
+                    run["source_path"],
+                ),
+            )
+            self._history_by_iid[iid] = run
+
+    def _get_selected_history(self) -> Optional[Dict[str, Any]]:
+        sel = self.tree_history.selection()
+        if not sel:
+            return None
+        return self._history_by_iid.get(sel[0])
+
+    def _load_selected_history(self) -> None:
+        item = self._get_selected_history()
+        if not item:
+            messagebox.showinfo("Pilih Riwayat", "Pilih salah satu baris riwayat terlebih dahulu.")
+            return
+        try:
+            res = self.manager.load_from_history(item["run_id"])
+            if not res:
+                messagebox.showwarning("Riwayat Tidak Ditemukan", "Data riwayat tersebut sudah tidak tersedia di disk.")
+                self._refresh_history_list()
+                return
+            if res.get("source_path"):
+                self.var_input.set(res["source_path"])
+            self._load_results()
+            self.notebook.select(0)
+        except Exception as exc:
+            messagebox.showerror("Gagal Memuat Riwayat", str(exc))
+
+    def _open_selected_history_output(self) -> None:
+        item = self._get_selected_history()
+        if not item:
+            messagebox.showinfo("Pilih Riwayat", "Pilih baris riwayat terlebih dahulu.")
+            return
+        outputs = item.get("export_outputs") or {}
+        target = outputs.get("report_dir") or outputs.get("output_zip") or outputs.get("output_dir")
+        if not target or not Path(target).exists():
+            messagebox.showinfo("Belum Diekspor", "Riwayat ini belum memiliki folder output/laporan yang tersimpan di disk.")
+            return
+        open_in_explorer(Path(target))
+
+    def _delete_selected_history(self) -> None:
+        item = self._get_selected_history()
+        if not item:
+            messagebox.showinfo("Pilih Riwayat", "Pilih baris riwayat yang ingin dihapus.")
+            return
+        if not messagebox.askyesno("Hapus Riwayat", f"Hapus riwayat '{item['dataset_name']}' ({item['created_at']})?"):
+            return
+        self.manager.delete_history(item["run_id"])
+        self._refresh_history_list()
+
+    def _clear_all_history(self) -> None:
+        if not messagebox.askyesno("Bersihkan Semua Riwayat", "Hapus seluruh riwayat pengolahan tersimpan? File dataset asli dan hasil ekspor Anda tidak akan terhapus."):
+            return
+        self.manager.clear_history()
+        self._refresh_history_list()
 
     def _select_chart(self, key: str) -> None:
         self._active_chart_key = key
