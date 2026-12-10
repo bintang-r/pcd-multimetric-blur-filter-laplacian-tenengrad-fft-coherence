@@ -660,6 +660,8 @@ class JobManager:
                 "lap_var": round(r.lap_var, 1),
                 "tenengrad": round(r.tenengrad, 1),
                 "patch_lap_top25": round(r.patch_lap_top25, 1),
+                "center_lap": round(r.center_lap, 1),
+                "back_focus_ratio": round(r.back_focus_ratio, 1),
                 "coherence": round(r.coherence, 3),
                 "lap_ten_ratio": round(r.lap_ten_ratio, 4),
                 "fft_hf_ratio": round(r.fft_hf_ratio, 4),
@@ -714,6 +716,7 @@ class JobManager:
         raw_settings.setdefault("include_soft_jelas", True)
         raw_settings.setdefault("rename_by_zone", True)
         raw_settings.setdefault("save_before_archive", True)
+        raw_settings.setdefault("custom_min_center_lap", 12.0)
         settings = RunSettings(**raw_settings)
         df_audit, df_summary = build_audit_and_summary(
             records,

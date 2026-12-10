@@ -109,6 +109,7 @@ class FilterCitraApp(tk.Tk):
         self.var_ten = tk.StringVar(value="350")
         self.var_pten = tk.StringVar(value="900")
         self.var_plap = tk.StringVar(value="22")
+        self.var_clap = tk.StringVar(value="12")
         self.var_fft = tk.StringVar(value="0.015")
         self.var_ratio = tk.StringVar(value="0.0045")
 
@@ -251,8 +252,9 @@ class FilterCitraApp(tk.Tk):
             ("Min Tenengrad", self.var_ten, 0, 1),
             ("Min Patch Ten.", self.var_pten, 1, 0),
             ("Min Patch Lap.", self.var_plap, 1, 1),
-            ("Min FFT HF", self.var_fft, 2, 0),
-            ("Min Lap/Ten", self.var_ratio, 2, 1),
+            ("Min Center Lap.", self.var_clap, 2, 0),
+            ("Min FFT HF", self.var_fft, 2, 1),
+            ("Min Lap/Ten", self.var_ratio, 3, 0),
         ]
         self.frm_custom.columnconfigure(0, weight=1)
         self.frm_custom.columnconfigure(1, weight=1)
@@ -769,6 +771,7 @@ class FilterCitraApp(tk.Tk):
             custom_min_tenengrad=_f(self.var_ten, 350.0),
             custom_min_patch_tenengrad=_f(self.var_pten, 900.0),
             custom_min_patch_lap=_f(self.var_plap, 22.0),
+            custom_min_center_lap=_f(self.var_clap, 12.0),
             custom_min_fft_hf=_f(self.var_fft, 0.015),
             custom_min_ratio=_f(self.var_ratio, 0.0045),
             export_format=EXPORT_LABEL_TO_CODE.get(self.var_export_fmt.get(), "zip"),
@@ -1273,6 +1276,7 @@ class FilterCitraApp(tk.Tk):
             f"Status: {row['status']}  |  Skor: {row['quality_score']}  |  "
             f"Resolusi: {row['width']}x{row['height']} ({row['file_size_kb']} KB)\n"
             f"LapVar: {row['lap_var']}  |  Tenengrad: {row['tenengrad']}  |  pLap25: {row['patch_lap_top25']}  |  "
+            f"cLap: {row.get('center_lap', 0)}  |  BackFocus: {row.get('back_focus_ratio', 0)}x\n"
             f"Coherence: {row['coherence']}  |  Lap/Ten: {row['lap_ten_ratio']}  |  FFT HF: {row['fft_hf_ratio']}\n"
             f"Alasan: {row['alasan']}"
         )
