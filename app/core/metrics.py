@@ -36,9 +36,15 @@ class ImageAudit:
     file_size_kb: float = 0.0
     md5: str = ""
     dhash: int = 0
-    # Metrik pencahayaan & kontras
+    # Metrik pencahayaan, kontras & deteksi cutout latar putih
     brightness: float = 0.0
     contrast: float = 0.0
+    white_bg_ratio: float = 0.0
+    fg_ratio: float = 1.0
+    fg_brightness: float = 0.0
+    fg_contrast: float = 0.0
+    fg_lap: float = 0.0
+    is_white_bg_crop: bool = False
     # 7 Metrik ketajaman, fokus objek tengah & deteksi blur
     lap_var: float = 0.0
     tenengrad: float = 0.0
@@ -79,15 +85,25 @@ def compute_quality_score(
     lap_ten_ratio: float,
     center_lap: float = 0.0,
     back_focus_ratio: float = 0.0,
+    is_sharp_veins: bool = False,
+    is_white_bg_crop: bool = False,
 ) -> float:
     """Skor kualitas gabungan 0..100 untuk perangkingan & grafik distribusi."""
-    eff_lap = min(patch_lap, center_lap * 2.5) if (center_lap > 0.0 and back_focus_ratio > 6.0) else patch_lap
+    eff_lap = (
+        min(patch_lap, center_lap * 2.5)
+        if (not is_white_bg_crop and center_lap > 0.0 and back_focus_ratio > 6.0)
+        else patch_lap
+    )
     s_lap = min(math.log1p(max(eff_lap, 0.0)) / math.log1p(2500.0), 1.0)
     s_ten = min(math.log1p(max(patch_ten, 0.0)) / math.log1p(45000.0), 1.0)
     s_fft = min(max(fft_hf, 0.0) / 0.30, 1.0)
     s_rat = min(max(lap_ten_ratio, 0.0) / 0.045, 1.0)
-    coh_penalty = max(0.0, (coherence - 0.55) / 0.45) * 0.35
-    bf_penalty = min(0.35, max(0.0, (back_focus_ratio - 6.0) / 25.0) * 0.35) if center_lap < 25.0 else 0.0
+    coh_penalty = 0.0 if is_sharp_veins else max(0.0, (coherence - 0.55) / 0.45) * 0.35
+    bf_penalty = (
+        min(0.35, max(0.0, (back_focus_ratio - 6.0) / 25.0) * 0.35)
+        if (not is_white_bg_crop and center_lap < 25.0)
+        else 0.0
+    )
     raw = (0.30 * s_lap + 0.25 * s_ten + 0.30 * s_fft + 0.15 * s_rat) - coh_penalty - bf_penalty
     return round(max(0.0, min(1.0, raw)) * 100.0, 2)
 
@@ -101,7 +117,16 @@ def judge_image(rec: ImageAudit, cfg: dict) -> Tuple[str, str]:
             f"Resolusi terlalu kecil ({rec.width}x{rec.height} < {int(cfg['min_dim'])}px)",
         )
 
-    if (
+    # 0) Evaluasi pencahayaan (toleran untuk foto crop berlatar putih bersih)
+    if rec.is_white_bg_crop:
+        if rec.fg_ratio < 0.015 or rec.fg_brightness < cfg["min_brightness"] or (
+            rec.fg_contrast < 6.0 and rec.contrast < cfg["min_contrast"]
+        ):
+            return (
+                "TOLAK_PENCAHAYAAN",
+                f"Objek pada latar putih terlalu gelap/polos (fg_bright={rec.fg_brightness:.1f}, fg_ratio={rec.fg_ratio:.3f})",
+            )
+    elif (
         rec.brightness < cfg["min_brightness"]
         or rec.brightness > cfg["max_brightness"]
         or rec.contrast < cfg["min_contrast"]
@@ -111,17 +136,31 @@ def judge_image(rec: ImageAudit, cfg: dict) -> Tuple[str, str]:
             f"Terlalu gelap/silau/polos (bright={rec.brightness:.1f}, std={rec.contrast:.1f})",
         )
 
-    # 1) Motion Blur / Sapuan Searah (dengan guard agar garis tajam sejajar tidak salah tolak)
-    is_extreme_motion = rec.coherence > cfg["extreme_coherence"]
-    is_guarded_motion = rec.coherence > cfg["max_coherence"] and (
-        rec.lap_ten_ratio < cfg["motion_ratio_guard"]
-        or rec.fft_hf_ratio < cfg["motion_fft_guard"]
+    # 1) Motion Blur / Sapuan Searah (dengan Sharp Parallel-Vein Guard untuk daun padi bertulang sejajar!)
+    eff_subject_lap = max(rec.center_lap, rec.fg_lap) if rec.is_white_bg_crop else rec.center_lap
+    sharp_vein_lap = float(cfg.get("sharp_vein_center_lap", 55.0))
+    sharp_vein_rat = float(cfg.get("sharp_vein_ratio", 0.022))
+    is_sharp_parallel_veins = (
+        eff_subject_lap >= sharp_vein_lap
+        and rec.lap_ten_ratio >= sharp_vein_rat
+        and rec.patch_lap_top25 >= cfg["min_patch_lap"] * 2.5
     )
-    if is_extreme_motion or is_guarded_motion:
-        return (
-            "TOLAK_MOTION_BLUR",
-            f"Motion blur / searah (coh={rec.coherence:.2f}, ratio={rec.lap_ten_ratio:.4f}, fft={rec.fft_hf_ratio:.3f})",
+
+    if not is_sharp_parallel_veins:
+        is_extreme_motion = rec.coherence > cfg["extreme_coherence"] and (
+            rec.lap_ten_ratio < cfg["motion_ratio_guard"]
+            or eff_subject_lap < sharp_vein_lap
         )
+        is_guarded_motion = (
+            rec.coherence > cfg["max_coherence"]
+            and rec.lap_ten_ratio < cfg["motion_ratio_guard"]
+            and rec.fft_hf_ratio < cfg["motion_fft_guard"]
+        )
+        if is_extreme_motion or is_guarded_motion:
+            return (
+                "TOLAK_MOTION_BLUR",
+                f"Motion blur / searah (coh={rec.coherence:.2f}, ratio={rec.lap_ten_ratio:.4f}, fft={rec.fft_hf_ratio:.3f})",
+            )
 
     # 2) Tersapu / Smeared menyeluruh
     if rec.lap_ten_ratio < cfg["min_ratio"] and rec.patch_lap_top25 < cfg["min_patch_lap"] * 2.0:
@@ -154,27 +193,38 @@ def judge_image(rec: ImageAudit, cfg: dict) -> Tuple[str, str]:
     bf_max_center = float(cfg.get("back_focus_max_center_lap", 18.0))
     max_bf_ratio = float(cfg.get("max_back_focus_ratio", 8.0))
 
-    if rec.center_lap < bf_max_center and rec.back_focus_ratio > max_bf_ratio:
-        return (
-            "TOLAK_BLUR_PARAH",
-            f"Fokus meleset ke latar / objek tengah blur (cLap={rec.center_lap:.1f}, rasio_latar={rec.back_focus_ratio:.1f}x)",
-        )
+    if not rec.is_white_bg_crop:
+        if rec.center_lap < bf_max_center and rec.back_focus_ratio > max_bf_ratio:
+            return (
+                "TOLAK_BLUR_PARAH",
+                f"Fokus meleset ke latar / objek tengah blur (cLap={rec.center_lap:.1f}, rasio_latar={rec.back_focus_ratio:.1f}x)",
+            )
+        if rec.center_lap < min_center_lap and rec.center_lap_max < min_center_lap * 1.8:
+            return (
+                "TOLAK_BLUR_PARAH",
+                f"Objek tengah buram/out-of-focus (cLap={rec.center_lap:.1f}, cLapMax={rec.center_lap_max:.1f})",
+            )
+    else:
+        if rec.fg_lap < min_center_lap and rec.patch_lap_top25 < cfg["min_patch_lap"] * 1.5:
+            return (
+                "TOLAK_BLUR_PARAH",
+                f"Objek daun pada latar putih buram (fgLap={rec.fg_lap:.1f}, pLap={rec.patch_lap_top25:.1f})",
+            )
 
-    if rec.center_lap < min_center_lap and rec.center_lap_max < min_center_lap * 1.8:
-        return (
-            "TOLAK_BLUR_PARAH",
-            f"Objek tengah buram/out-of-focus (cLap={rec.center_lap:.1f}, cLapMax={rec.center_lap_max:.1f})",
-        )
-
-    # 4) LOLOS: pisahkan TAJAM vs SOFT_JELAS (keduanya tetap terambil)
-    is_sharp = (
+    # 4) LOLOS: pisahkan TAJAM vs SOFT_JELAS
+    is_sharp_standard = (
         rec.patch_lap_top25 >= cfg["sharp_patch_lap"]
         and rec.patch_ten_top25 >= cfg["sharp_patch_ten"]
         and rec.fft_hf_ratio >= cfg["sharp_fft_hf"]
-        and rec.coherence <= cfg["max_coherence"] - 0.08
-        and rec.center_lap >= min_center_lap * 2.0
+        and (is_sharp_parallel_veins or rec.coherence <= cfg["max_coherence"] - 0.08)
+        and eff_subject_lap >= min_center_lap * 2.0
     )
-    if is_sharp:
+    is_sharp_bokeh_or_crop = (
+        rec.patch_lap_top25 >= cfg["sharp_patch_lap"] * 1.5
+        and eff_subject_lap >= cfg["sharp_patch_lap"]
+        and rec.lap_ten_ratio >= 0.030
+    )
+    if is_sharp_standard or is_sharp_bokeh_or_crop:
         return "LOLOS_TAJAM", "Tajam & jelas"
     return "LOLOS_SOFT_JELAS", "Agak soft/bokeh namun masih jelas dilihat (Tetap Terambil)"
 
@@ -206,7 +256,13 @@ def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> 
             im.load()
             w, h = im.size
             rec.width, rec.height = w, h
-            gray = im.convert("L")
+            # Komposit PNG transparan di atas latar putih agar objek crop tidak berubah jadi hitam
+            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                rgba = im.convert("RGBA")
+                white_bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                gray = Image.alpha_composite(white_bg, rgba).convert("L")
+            else:
+                gray = im.convert("L")
 
             if cfg["dedup_enabled"]:
                 rec.dhash = compute_dhash(gray, hash_size=8)
@@ -221,9 +277,27 @@ def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> 
             rec.brightness = float(np.mean(arr))
             rec.contrast = float(np.std(arr))
 
-            # 1) Global Variance of Laplacian
+            # Deteksi citra crop / studio berlatar putih bersih
+            rec.white_bg_ratio = float(np.mean(arr >= 240.0))
+            fg_mask = arr < 236.0
+            rec.fg_ratio = float(np.mean(fg_mask))
+            if rec.fg_ratio >= 0.005:
+                fg_vals = arr[fg_mask]
+                rec.fg_brightness = float(np.mean(fg_vals))
+                rec.fg_contrast = float(np.std(fg_vals))
+            else:
+                rec.fg_brightness = rec.brightness
+                rec.fg_contrast = rec.contrast
+            rec.is_white_bg_crop = (
+                rec.white_bg_ratio >= 0.25
+                and rec.fg_ratio >= 0.015
+                and 12.0 <= rec.fg_brightness <= 228.0
+            )
+
+            # 1) Global Variance of Laplacian (+ Laplacian khusus foreground untuk crop latar putih)
             lap = convolve(arr, LAP_KERNEL, mode="reflect")
             rec.lap_var = float(np.var(lap))
+            rec.fg_lap = float(np.var(lap[fg_mask])) if rec.fg_ratio >= 0.015 else 0.0
 
             # 2) Global Tenengrad (Sobel) & Structure Tensor Coherence
             gx = sobel(arr, axis=1)
@@ -283,6 +357,12 @@ def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> 
             rec.fft_hf_ratio = float(np.sum(mag2[rad > 0.15]) / tot_e)
 
             # 5) Skor Kualitas Gabungan & Keputusan 3-Zona
+            eff_sub_lap = max(rec.center_lap, rec.fg_lap) if rec.is_white_bg_crop else rec.center_lap
+            is_veins = (
+                eff_sub_lap >= float(cfg.get("sharp_vein_center_lap", 55.0))
+                and rec.lap_ten_ratio >= float(cfg.get("sharp_vein_ratio", 0.022))
+                and rec.patch_lap_top25 >= cfg["min_patch_lap"] * 2.5
+            )
             rec.quality_score = compute_quality_score(
                 rec.patch_lap_top25,
                 rec.patch_ten_top25,
@@ -291,6 +371,8 @@ def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> 
                 rec.lap_ten_ratio,
                 center_lap=rec.center_lap,
                 back_focus_ratio=rec.back_focus_ratio,
+                is_sharp_veins=is_veins,
+                is_white_bg_crop=rec.is_white_bg_crop,
             )
             rec.status, rec.alasan = judge_image(rec, cfg)
 
