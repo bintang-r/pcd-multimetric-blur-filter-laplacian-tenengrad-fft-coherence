@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 from app.config import RunSettings
 from app.core.metrics import evaluate_single_image
@@ -32,6 +32,14 @@ def _make_synthetic_dataset(root: Path) -> Path:
         arr[::16, :, :] = 240
         arr[:, ::16, :] = 20
         Image.fromarray(arr).save(cls_a / f"tajam_{i}.jpg", quality=95)
+
+    # 1b) Citra agak soft tapi masih jelas (LOLOS_SOFT_JELAS)
+    soft_im = Image.new("RGB", (320, 320), (65, 95, 55))
+    d = ImageDraw.Draw(soft_im)
+    for k in range(20, 300, 32):
+        d.line([(k, 10), (k, 310)], fill=(120, 195, 70), width=10)
+        d.line([(10, k), (310, k)], fill=(180, 150, 60), width=10)
+    soft_im.filter(ImageFilter.GaussianBlur(radius=1.0)).save(cls_a / "soft_jelas_a.jpg", quality=92)
 
     # 2) Citra blur parah namun tetap punya kontras besar (2 blok kontras di-blur berat)
     scene = np.full((320, 320, 3), 40, dtype=np.uint8)
@@ -113,18 +121,26 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
             res = mgr.get_results()
             self.assertIsNotNone(res)
             assert res is not None
-            self.assertEqual(res["kpi"]["total_sebelum"], 11)
-            self.assertEqual(res["kpi"]["total_terambil"], 7)
+            self.assertEqual(res["kpi"]["total_sebelum"], 12)
+            self.assertEqual(res["kpi"]["total_terambil"], 8)
+            self.assertEqual(res["kpi"]["lolos_soft"], 1)
             self.assertEqual(res["kpi"]["total_ditolak"], 4)
             self.assertEqual(len(res["charts"]), 5)
             for ch in res["charts"]:
                 self.assertTrue(Path(ch["path"]).exists())
 
             page = mgr.get_records_page(status="ALL", page=1, page_size=20)
-            self.assertEqual(page["total"], 11)
+            self.assertEqual(page["total"], 12)
 
-            # Ekspor hasil ZIP + karantina + laporan
-            mgr.start_export({"export_format": "zip"})
+            # Ekspor dengan Soft Jelas AKTIF + penamaan otomatis tajam_001 / soft_jelas_001
+            mgr.start_export(
+                {
+                    "export_format": "zip",
+                    "include_soft_jelas": True,
+                    "rename_by_zone": True,
+                    "save_before_archive": True,
+                }
+            )
             for _ in range(150):
                 st = mgr.get_status()
                 if st["status"] in ("done", "error", "cancelled"):
@@ -135,8 +151,61 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
             res2 = mgr.get_results()
             assert res2 is not None
             exp_out = res2["export_outputs"]
-            self.assertTrue(Path(exp_out["output_zip"]).exists())
-            self.assertTrue(Path(exp_out["reject_zip"]).exists())
+            out_zip = Path(exp_out["output_zip"])
+            before_zip = Path(exp_out["before_zip"])
+            rej_zip = Path(exp_out["reject_zip"])
+
+            self.assertEqual(out_zip.name, "hasil_seleksi.zip")
+            self.assertEqual(before_zip.name, "sebelum_hasil.zip")
+            self.assertEqual(rej_zip.name, "ditolak.zip")
+            self.assertTrue(out_zip.exists())
+            self.assertTrue(before_zip.exists())
+            self.assertTrue(rej_zip.exists())
+
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("Kelas_Sehat/tajam_001_001.jpg", names)
+                self.assertIn("Kelas_Sehat/tajam_004_004.jpg", names)
+                self.assertIn("Kelas_Sehat/soft_jelas_001_005.jpg", names)
+                self.assertIn("Kelas_Hama/tajam_001_001.jpg", names)
+                self.assertIn("Kelas_Hama/tajam_003_003.jpg", names)
+                self.assertEqual(len(names), 8)
+
+            with zipfile.ZipFile(before_zip, "r") as zf:
+                self.assertEqual(len(zf.namelist()), 12)
+
+            # Uji mematikan checkbox Soft Jelas -> hanya tajam yang masuk hasil_seleksi.zip
+            updated = mgr.set_include_soft_jelas(False)
+            assert updated is not None
+            self.assertEqual(updated["kpi"]["total_terambil"], 7)
+            self.assertEqual(updated["kpi"]["total_ditolak"], 5)
+
+            mgr.start_export(
+                {
+                    "export_format": "zip",
+                    "include_soft_jelas": False,
+                    "rename_by_zone": True,
+                    "save_before_archive": True,
+                }
+            )
+            for _ in range(150):
+                st = mgr.get_status()
+                if st["status"] in ("done", "error", "cancelled"):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(st["status"], "done", msg=st.get("error"))
+
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                names_no_soft = set(zf.namelist())
+                self.assertIn("Kelas_Sehat/tajam_001_001.jpg", names_no_soft)
+                self.assertIn("Kelas_Sehat/tajam_004_004.jpg", names_no_soft)
+                self.assertFalse(any("soft_jelas_" in n for n in names_no_soft))
+                self.assertEqual(len(names_no_soft), 7)
+
+            with zipfile.ZipFile(rej_zip, "r") as zf:
+                rej_names = set(zf.namelist())
+                self.assertTrue(any(n.startswith("SOFT_JELAS_TIDAK_DIAMBIL/") for n in rej_names))
+
             report_dir = Path(exp_out["report_dir"])
             self.assertTrue((report_dir / "detail_audit_semua_foto.csv").exists())
             self.assertTrue((report_dir / "ringkasan_seleksi.json").exists())
@@ -191,18 +260,18 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
             runs = mgr2.list_history()
             self.assertEqual(len(runs), 1)
             self.assertTrue(runs[0]["exported"])
-            self.assertEqual(runs[0]["total_sebelum"], 11)
-            self.assertEqual(runs[0]["total_terambil"], 7)
+            self.assertEqual(runs[0]["total_sebelum"], 12)
+            self.assertEqual(runs[0]["total_terambil"], 8)
 
             restored = mgr2.restore_latest_history()
             self.assertIsNotNone(restored)
             assert restored is not None
-            self.assertEqual(restored["kpi"]["total_sebelum"], 11)
+            self.assertEqual(restored["kpi"]["total_sebelum"], 12)
             self.assertEqual(len(restored["charts"]), 5)
             for ch in restored["charts"]:
                 self.assertTrue(Path(ch["path"]).exists())
             self.assertIsNotNone(restored["export_outputs"])
-            self.assertEqual(mgr2.get_records_page(status="ALL")["total"], 11)
+            self.assertEqual(mgr2.get_records_page(status="ALL")["total"], 12)
 
             # Hapus riwayat
             self.assertTrue(mgr2.delete_history(runs[0]["run_id"]))
