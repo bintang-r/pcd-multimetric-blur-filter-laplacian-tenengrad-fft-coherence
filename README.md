@@ -46,7 +46,8 @@ Hasil dipetakan ke **3 Zona Keputusan**:
   5. Distribusi Skor Kualitas (0–100) Sebelum vs Sesudah.
 - **Pratinjau 3-Zona & Eksplorasi Audit Data:** galeri thumbnail interaktif + jendela inspeksi foto resolusi penuh beserta nilai 6 metrik.
 - **Riwayat Pengolahan Persisten (SQLite):** setiap sesi analisis & ekspor otomatis tersimpan beserta 5 grafik dan data auditnya. Saat aplikasi dibuka ulang, sesi terakhir otomatis dimuat kembali dan seluruh riwayat sebelumnya dapat dibuka kembali dari tab **Riwayat Proses**.
-- **Ekspor Lengkap Non-Destruktif:** file asli tidak pernah diubah; mendukung format **ZIP cepat (`ZIP_STORED`)**, **Folder**, atau **ZIP + Folder**, lengkap dengan karantina ditolak, `CSV`, `JSON`, `TXT`, 5 grafik PNG, dan 3 contact sheet PNG.
+- **Kontrol Soft Jelas & Penamaan Otomatis Berurutan:** dilengkapi checkbox **Ambil foto Soft Jelas (`LOLOS_SOFT_JELAS`)** (default aktif, dapat diubah langsung tanpa pindai ulang) serta checkbox penamaan otomatis berurutan per folder/kelas dengan format `<jenis>_<urutan_jenis>_<urutan_total_folder>` (contoh: `tajam_001_001.jpg`, `tajam_002_002.jpg`, `soft_jelas_001_003.jpg`, `soft_jelas_002_004.jpg`) agar jumlah jenis dan total file per folder langsung terbaca.
+- **Ekspor Terstandar Non-Destruktif:** file asli tidak pernah diubah; menghasilkan 3 arsip utama (**`hasil_seleksi.zip`**, **`sebelum_hasil.zip`**, **`ditolak.zip`**) dan/atau versi foldernya, lengkap dengan folder **`laporan_seleksi/`** (`detail_audit_semua_foto.csv` termasuk mapping `exported_rel_path`, `ringkasan_per_folder.csv`, `ringkasan_seleksi.json`, `laporan_total_sebelum_sesudah.txt`, 5 grafik PNG, dan 3 contact sheet PNG).
 
 ## Struktur Proyek
 
