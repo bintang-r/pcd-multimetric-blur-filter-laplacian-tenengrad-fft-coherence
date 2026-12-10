@@ -2,6 +2,17 @@
 
 Aplikasi **Desktop Lokal (Native Windows GUI — tanpa server/API)** untuk menyeleksi dan membersihkan dataset **Pengolahan Citra Digital (PCD)** dari foto **blur parah**, **motion blur / tersapu**, **pencahayaan ekstrem**, **resolusi terlalu kecil**, **file korup**, dan opsional **duplikat**, sambil tetap mempertahankan foto agak *soft* atau *bokeh* yang objek utamanya masih jelas dilihat (**Mode `AMBIL_SEMUA`** — tanpa pemotongan kuota antar kelas).
 
+## Tampilan Aplikasi Desktop
+
+### 1. Panel Input ZIP/Folder, Progress Bar & Ringkasan Tabel
+![Tampilan Utama Desktop — Ringkasan & Tabel](docs/screenshots/desktop_ringkasan.png)
+
+### 2. Grafik Diagnostik Hasil Seleksi (5 Grafik)
+![Tampilan Desktop — Grafik Diagnostik](docs/screenshots/desktop_grafik.png)
+
+### 3. Pratinjau 3-Zona (Ditolak, Soft Terambil, & Tajam)
+![Tampilan Desktop — Pratinjau 3-Zona](docs/screenshots/desktop_3zona.png)
+
 ## Metode Filterisasi (Fusi 6 Metrik + Keputusan 3-Zona)
 
 Setiap citra dievaluasi secara paralel pada resolusi proporsional (*aspect-preserving*, sisi terpanjang `320 px`) menggunakan 6 metrik saling melengkapi:
