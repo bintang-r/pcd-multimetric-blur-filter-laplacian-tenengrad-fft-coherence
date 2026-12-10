@@ -114,6 +114,7 @@ class HistoryStore:
                 "input_path": str(dataset.input_path),
                 "base_out": str(dataset.base_out),
                 "output_path": str(dataset.output_path),
+                "before_path": str(dataset.before_path),
                 "reject_path": str(dataset.reject_path),
                 "report_path": str(dataset.report_path),
                 "dataset_name": dataset.dataset_name,

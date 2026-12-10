@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from app.config import PASS_STATUSES, RunSettings
+from app.config import RunSettings, get_pass_statuses
 from app.core.archive import JobCancelledError, ResolvedDataset, resolve_input_source
 from app.core.exporter import export_dataset_and_reports
 from app.core.metrics import (
@@ -109,9 +109,10 @@ class JobManager:
             "dedup": "Deduplikasi MD5 & dHash",
             "charts": "Pembuatan Grafik Diagnostik",
             "export_pass": "Menyiapkan Foto Lolos",
+            "export_before": "Mengemas sebelum_hasil.zip",
             "export_zip": "Mengemas File ZIP",
             "export_folder": "Menyalin Folder Hasil",
-            "export_reject": "Menyiapkan Karantina Ditolak",
+            "export_reject": "Menyiapkan ditolak.zip",
             "report": "Menyimpan Laporan & Grafik",
             "done": "Selesai",
         }
@@ -241,10 +242,17 @@ class JobManager:
                     f"Menjalankan deduplikasi MD5 & dHash (Hamming <= {cfg['dhash_hamming']})...",
                     overall_percent=90.0,
                 )
-                apply_optional_deduplication(records, int(cfg["dhash_hamming"]))
+                apply_optional_deduplication(
+                    records,
+                    int(cfg["dhash_hamming"]),
+                    include_soft_jelas=settings.include_soft_jelas,
+                )
                 self._update_progress("dedup", 1, 1, "Deduplikasi selesai.", overall_percent=92.0)
 
-            df_audit, df_summary = build_audit_and_summary(records)
+            df_audit, df_summary = build_audit_and_summary(
+                records,
+                include_soft_jelas=settings.include_soft_jelas,
+            )
 
             self._update_progress(
                 "charts",
@@ -254,7 +262,13 @@ class JobManager:
                 overall_percent=94.0,
             )
             chart_dir = self.history.run_charts_dir(run_id)
-            chart_paths = generate_all_charts(df_audit, df_summary, cfg, save_dir=chart_dir)
+            chart_paths = generate_all_charts(
+                df_audit,
+                df_summary,
+                cfg,
+                save_dir=chart_dir,
+                include_soft_jelas=settings.include_soft_jelas,
+            )
 
             index_by_rel = {r.rel_path: i for i, r in enumerate(records)}
             raw_zones = pick_zone_samples(records, max_items=18)
@@ -278,7 +292,8 @@ class JobManager:
                 ]
 
             elapsed = round(time.time() - self._job_started_at, 1)
-            tot_pass = sum(1 for r in records if r.status in PASS_STATUSES)
+            pass_statuses = get_pass_statuses(settings.include_soft_jelas)
+            tot_pass = sum(1 for r in records if r.status in pass_statuses)
             with self._lock:
                 self._active_run_id = run_id
                 self._dataset = dataset
@@ -357,6 +372,9 @@ class JobManager:
                 for key in (
                     "output_base_dir",
                     "export_format",
+                    "include_soft_jelas",
+                    "rename_by_zone",
+                    "save_before_archive",
                     "copy_original",
                     "resize_max",
                     "jpeg_quality",
@@ -367,6 +385,13 @@ class JobManager:
                     if key in export_overrides and export_overrides[key] is not None:
                         setattr(settings, key, export_overrides[key])
 
+            self._settings = settings
+            self._cfg["include_soft_jelas"] = bool(settings.include_soft_jelas)
+            self._df_audit, self._df_summary = build_audit_and_summary(
+                self._records,
+                include_soft_jelas=settings.include_soft_jelas,
+            )
+
             base_out = (
                 Path(settings.output_base_dir.strip().strip('"').strip("'")).expanduser().resolve()
                 if settings.output_base_dir.strip()
@@ -376,9 +401,10 @@ class JobManager:
                 source_path=self._dataset.source_path,
                 input_path=self._dataset.input_path,
                 base_out=base_out,
-                output_path=base_out / f"{self._dataset.dataset_name}_hasil_seleksi",
-                reject_path=base_out / f"{self._dataset.dataset_name}_ditolak_blur",
-                report_path=base_out / f"{self._dataset.dataset_name}_laporan_seleksi",
+                output_path=base_out / "hasil_seleksi",
+                before_path=base_out / "sebelum_hasil",
+                reject_path=base_out / "ditolak",
+                report_path=base_out / "laporan_seleksi",
                 dataset_name=self._dataset.dataset_name,
                 is_archive_input=self._dataset.is_archive_input,
                 images=self._dataset.images,
@@ -419,10 +445,11 @@ class JobManager:
     def _run_export_worker(self, dataset: ResolvedDataset, settings: RunSettings) -> None:
         try:
             phase_weights = {
-                "export_pass": (5.0, 40.0),
-                "export_zip": (40.0, 68.0),
-                "export_folder": (68.0, 82.0),
-                "export_reject": (68.0, 85.0),
+                "export_pass": (5.0, 32.0),
+                "export_zip": (32.0, 56.0),
+                "export_before": (56.0, 72.0),
+                "export_folder": (72.0, 82.0),
+                "export_reject": (72.0, 85.0),
                 "report": (85.0, 99.0),
             }
 
@@ -496,13 +523,15 @@ class JobManager:
 
             df_a = self._df_audit
             df_s = self._df_summary
+            include_soft = bool(self._settings.include_soft_jelas)
+            pass_statuses = get_pass_statuses(include_soft)
             tot_all = len(df_a)
             tot_tajam = int((df_a["status"] == "LOLOS_TAJAM").sum())
             tot_soft = int((df_a["status"] == "LOLOS_SOFT_JELAS").sum())
-            tot_pass = tot_tajam + tot_soft
+            tot_pass = tot_tajam + tot_soft if include_soft else tot_tajam
             tot_rej = tot_all - tot_pass
             valid = df_a[df_a["status"] != "TOLAK_RUSAK"]
-            valid_pass = df_a[df_a["status"].isin(PASS_STATUSES)]
+            valid_pass = df_a[df_a["status"].isin(pass_statuses)]
 
             before_after = build_before_after_table(df_s).to_dict(orient="records")
             run_id = self._state.get("run_id") or "latest"
@@ -531,6 +560,9 @@ class JobManager:
                 "input_type": "zip" if self._dataset.is_archive_input else "folder",
                 "base_out": str(self._dataset.base_out),
                 "preset": self._settings.preset,
+                "include_soft_jelas": include_soft,
+                "rename_by_zone": bool(self._settings.rename_by_zone),
+                "save_before_archive": bool(self._settings.save_before_archive),
                 "dedup_enabled": self._settings.dedup_enabled,
                 "kpi": {
                     "total_sebelum": tot_all,
@@ -573,11 +605,14 @@ class JobManager:
     ) -> Dict[str, Any]:
         with self._lock:
             items = [(i, r) for i, r in enumerate(self._records)]
+            pass_statuses = get_pass_statuses(
+                bool(self._settings.include_soft_jelas) if self._settings else True
+            )
 
         if status == "PASS":
-            items = [(i, r) for i, r in items if r.status in PASS_STATUSES]
+            items = [(i, r) for i, r in items if r.status in pass_statuses]
         elif status == "REJECT":
-            items = [(i, r) for i, r in items if r.status not in PASS_STATUSES]
+            items = [(i, r) for i, r in items if r.status not in pass_statuses]
         elif status != "ALL":
             items = [(i, r) for i, r in items if r.status == status]
 
@@ -675,18 +710,28 @@ class JobManager:
 
         ds_raw = payload["dataset"]
         records = [ImageAudit(**r) for r in payload.get("records", [])]
-        df_audit, df_summary = build_audit_and_summary(records)
-        settings = RunSettings(**payload["settings"])
+        raw_settings = dict(payload["settings"])
+        raw_settings.setdefault("include_soft_jelas", True)
+        raw_settings.setdefault("rename_by_zone", True)
+        raw_settings.setdefault("save_before_archive", True)
+        settings = RunSettings(**raw_settings)
+        df_audit, df_summary = build_audit_and_summary(
+            records,
+            include_soft_jelas=settings.include_soft_jelas,
+        )
         cfg = payload["cfg"]
+        cfg.setdefault("include_soft_jelas", settings.include_soft_jelas)
         chart_paths = {k: Path(v) for k, v in payload.get("chart_paths", {}).items()}
         results_stored = payload.get("results", {})
         export_outputs = results_stored.get("export_outputs")
 
+        base_out_p = Path(ds_raw["base_out"])
         dataset = ResolvedDataset(
             source_path=Path(ds_raw["source_path"]),
             input_path=Path(ds_raw["input_path"]),
-            base_out=Path(ds_raw["base_out"]),
+            base_out=base_out_p,
             output_path=Path(ds_raw["output_path"]),
+            before_path=Path(ds_raw.get("before_path", base_out_p / "sebelum_hasil")),
             reject_path=Path(ds_raw["reject_path"]),
             report_path=Path(ds_raw["report_path"]),
             dataset_name=ds_raw["dataset_name"],
@@ -698,7 +743,8 @@ class JobManager:
         created_at = payload.get("created_at", "")
         elapsed = float(payload.get("elapsed_sec", 0.0))
         tot_all = len(records)
-        tot_pass = sum(1 for r in records if r.status in PASS_STATUSES)
+        pass_statuses = get_pass_statuses(settings.include_soft_jelas)
+        tot_pass = sum(1 for r in records if r.status in pass_statuses)
 
         with self._lock:
             self._active_run_id = run_id
@@ -744,4 +790,33 @@ class JobManager:
 
     def clear_history(self) -> None:
         self.history.clear_all()
+
+    def set_include_soft_jelas(self, include_soft: bool) -> Optional[Dict[str, Any]]:
+        """Perbarui secara instan apakah foto Soft Jelas ikut diambil tanpa memindai ulang citra."""
+        with self._lock:
+            if self._state["status"] == "running" or not self._records or not self._settings or not self._cfg:
+                return None
+            self._settings.include_soft_jelas = bool(include_soft)
+            self._cfg["include_soft_jelas"] = bool(include_soft)
+            df_audit, df_summary = build_audit_and_summary(
+                self._records,
+                include_soft_jelas=bool(include_soft),
+            )
+            self._df_audit = df_audit
+            self._df_summary = df_summary
+            run_id = self._active_run_id
+            cfg_copy = dict(self._cfg)
+
+        if run_id:
+            chart_dir = self.history.run_charts_dir(run_id)
+            chart_paths = generate_all_charts(
+                df_audit,
+                df_summary,
+                cfg_copy,
+                save_dir=chart_dir,
+                include_soft_jelas=bool(include_soft),
+            )
+            with self._lock:
+                self._chart_paths = chart_paths
+        return self.get_results()
 
