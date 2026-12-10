@@ -153,6 +153,61 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
             finally:
                 app.destroy()
 
+    def test_history_persistence_across_restarts(self) -> None:
+        with TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            raw_dir = tmp_dir / "raw"
+            zip_path = _make_synthetic_dataset(raw_dir)
+            out_dir = tmp_dir / "output"
+            cache_dir = tmp_dir / "cache"
+
+            # Sesi 1: Analisis + Ekspor
+            mgr1 = JobManager(cache_root=cache_dir)
+            mgr1.start_analysis(
+                RunSettings(
+                    input_source=str(zip_path),
+                    output_base_dir=str(out_dir),
+                    export_format="zip",
+                    workers=4,
+                )
+            )
+            for _ in range(150):
+                st = mgr1.get_status()
+                if st["status"] in ("done", "error", "cancelled"):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(st["status"], "done", msg=st.get("error"))
+
+            mgr1.start_export({"export_format": "zip"})
+            for _ in range(150):
+                st = mgr1.get_status()
+                if st["status"] in ("done", "error", "cancelled"):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(st["status"], "done", msg=st.get("error"))
+
+            # Sesi 2: Simulasi aplikasi ditutup lalu dibuka kembali (JobManager baru)
+            mgr2 = JobManager(cache_root=cache_dir)
+            runs = mgr2.list_history()
+            self.assertEqual(len(runs), 1)
+            self.assertTrue(runs[0]["exported"])
+            self.assertEqual(runs[0]["total_sebelum"], 11)
+            self.assertEqual(runs[0]["total_terambil"], 7)
+
+            restored = mgr2.restore_latest_history()
+            self.assertIsNotNone(restored)
+            assert restored is not None
+            self.assertEqual(restored["kpi"]["total_sebelum"], 11)
+            self.assertEqual(len(restored["charts"]), 5)
+            for ch in restored["charts"]:
+                self.assertTrue(Path(ch["path"]).exists())
+            self.assertIsNotNone(restored["export_outputs"])
+            self.assertEqual(mgr2.get_records_page(status="ALL")["total"], 11)
+
+            # Hapus riwayat
+            self.assertTrue(mgr2.delete_history(runs[0]["run_id"]))
+            self.assertEqual(len(mgr2.list_history()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
