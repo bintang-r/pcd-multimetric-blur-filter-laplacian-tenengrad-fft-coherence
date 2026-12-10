@@ -130,9 +130,8 @@ class FilterCitraApp(tk.Tk):
     # =========================================================================
     def _build_layout(self) -> None:
         # Header atas
-        header = tk.Frame(self, bg=PALETTE["surface"], height=64)
+        header = tk.Frame(self, bg=PALETTE["surface"])
         header.pack(fill="x")
-        header.pack_propagate(False)
 
         left_h = tk.Frame(header, bg=PALETTE["surface"])
         left_h.pack(side="left", padx=18, pady=10)
@@ -216,7 +215,15 @@ class FilterCitraApp(tk.Tk):
 
         # 2) Folder Output
         tk.Label(inner, text="2. Folder Tujuan Output", bg=PALETTE["surface"], fg=PALETTE["ink"], font=FONTS["section"]).pack(anchor="w")
-        tk.Label(inner, text="Kosongkan untuk menyimpan di folder yang sama dengan input:", bg=PALETTE["surface"], fg=PALETTE["ink_muted"], font=FONTS["small"]).pack(anchor="w", pady=(2, 4))
+        tk.Label(
+            inner,
+            text="Kosongkan untuk menyimpan di folder yang sama dengan input:",
+            bg=PALETTE["surface"],
+            fg=PALETTE["ink_muted"],
+            font=FONTS["small"],
+            wraplength=310,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 4))
 
         out_row = tk.Frame(inner, bg=PALETTE["surface"])
         out_row.pack(fill="x", pady=(0, 6))
@@ -423,7 +430,7 @@ class FilterCitraApp(tk.Tk):
         tbl_wrap.pack(fill="both", expand=True)
 
         cols = ("folder", "sebelum", "terambil", "tajam", "soft", "ditolak", "pct_ok", "pct_no")
-        self.tree_summary = ttk.Treeview(tbl_wrap, columns=cols, show="headings", height=10)
+        self.tree_summary = ttk.Treeview(tbl_wrap, columns=cols, show="headings", height=6)
         headers = [
             ("folder", "Folder / Kelas", 240, "w"),
             ("sebelum", "Sebelum", 85, "e"),
@@ -970,7 +977,7 @@ class FilterCitraApp(tk.Tk):
             tk.Label(meta, text=short_nm, bg=PALETTE["surface"], fg=PALETTE["ink"], font=FONTS["body_bold"], anchor="w").pack(fill="x")
             tk.Label(
                 meta,
-                text=f"Skor: {item['quality_score']} | pLap: {item['patch_lap_top25']} | Coh: {item['coherence']}",
+                text=f"Skor: {item['quality_score']:.1f} | pLap: {item['patch_lap_top25']:.0f}",
                 bg=PALETTE["surface"],
                 fg=PALETTE["ink_muted"],
                 font=FONTS["small"],
@@ -978,7 +985,7 @@ class FilterCitraApp(tk.Tk):
             ).pack(fill="x")
             tk.Label(
                 meta,
-                text=f"FFT: {item['fft_hf_ratio']} | {item['status'].replace('TOLAK_', '').replace('LOLOS_', '')}",
+                text=f"Coh: {item['coherence']:.2f} | FFT: {item['fft_hf_ratio']:.3f} • {item['status'].replace('TOLAK_', '').replace('LOLOS_', '')}",
                 bg=PALETTE["surface"],
                 fg=PALETTE["primary"] if item["status"].startswith("LOLOS") else PALETTE["danger"],
                 font=FONTS["small"],
