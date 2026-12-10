@@ -25,7 +25,7 @@ Setiap citra dievaluasi secara paralel pada resolusi proporsional (*aspect-prese
 1. **Variance of Laplacian** — mengukur energi tepi orde-2 global.
 2. **Tenengrad (Sobel Gradient Energy)** — mengukur kekuatan gradien tepi global.
 3. **ROI Patch Sharpness Top-25% (Grid 4×4)** — mengambil rata-rata 4 patch tertajam agar foto berlatar *bokeh* tetap terambil.
-4. **Structure Tensor Coherence** — mendeteksi *motion blur* / sapuan searah dengan *guard* agar tekstur garis sejajar tidak salah ditolak.
+4. **Structure Tensor Coherence + Sharp Parallel-Vein Guard** — mendeteksi *motion blur* / sapuan searah sambil melindungi daun padi tajam yang tulang daunnya sejajar agar tetap terambil sebagai `LOLOS_TAJAM`.
 5. **Rasio Laplacian / Tenengrad** — membedakan citra tersapu (*smeared*) dari tepi tajam sejati.
 6. **2D FFT High-Frequency Energy Ratio (Hann Window)** — mengukur proporsi energi detail frekuensi tinggi di domain frekuensi.
 7. **Center-Subject ROI & Back-Focus Guard (`center_lap`, `back_focus_ratio`)** — membandingkan ketajaman area tengah 50%×50% (objek utama) terhadap tepi (latar belakang) agar foto *back-focused* (rumput/latar tepi tajam tetapi daun di tengah buram parah) otomatis ditolak tanpa salah membuang foto bokeh.
@@ -51,7 +51,10 @@ Hasil dipetakan ke **3 Zona Keputusan**:
 - **Deduplikasi Otomatis (Aktif Secara Default):** otomatis membuang foto duplikat eksak (**MD5**) maupun duplikat visual hasil kompres/re-encode (**64-bit Perceptual dHash**) sambil mempertahankan versi yang paling tajam, mendukung cakupan **Per folder/kelas** atau **Lintas seluruh folder**, lengkap dengan laporan pasangan **`daftar_duplikat_dibuang.csv`** dan galeri **Zona 4: Duplikat Dibuang**.
 - **Pratinjau 3-Zona & Eksplorasi Audit Data:** galeri thumbnail interaktif + jendela inspeksi foto resolusi penuh beserta nilai 6 metrik.
 - **Riwayat Pengolahan Persisten (SQLite):** setiap sesi analisis & ekspor otomatis tersimpan beserta 5 grafik dan data auditnya. Saat aplikasi dibuka ulang, sesi terakhir otomatis dimuat kembali dan seluruh riwayat sebelumnya dapat dibuka kembali dari tab **Riwayat Proses**.
-- **Kontrol Soft Jelas & Penamaan Otomatis Berurutan:** dilengkapi checkbox **Ambil foto Soft Jelas (`LOLOS_SOFT_JELAS`)** (default aktif, dapat diubah langsung tanpa pindai ulang) serta checkbox penamaan otomatis berurutan per folder/kelas dengan format `<jenis>_<urutan_jenis>_<urutan_total_folder>` (contoh: `tajam_001_001.jpg`, `tajam_002_002.jpg`, `soft_jelas_001_003.jpg`, `soft_jelas_002_004.jpg`) agar jumlah jenis dan total file per folder langsung terbaca.
+- **Kontrol Soft Jelas, Cutout Latar Putih & Penamaan Otomatis Berurutan:**
+  - Checkbox **Ambil foto Soft Jelas (`LOLOS_SOFT_JELAS`)** (default aktif, dapat diubah langsung tanpa pindai ulang).
+  - **Perlindungan Cutout Latar Putih:** foto daun yang sudah di-crop berlatar putih bersih dinilai pencahayaan & ketajamannya pada area objek daunnya (tidak salah masuk `TOLAK_PENCAHAYAAN`).
+  - Penamaan otomatis berurutan per folder/kelas dengan format **`<jenis>.<urutan_jenis>.<urutan_total_folder>`** (contoh: `tajam.001.001.jpg`, `tajam.002.002.jpg`, `soft.001.003.jpg`, `soft.002.004.jpg`).
 - **Ekspor Terstandar Non-Destruktif:** file asli tidak pernah diubah; menghasilkan 3 arsip utama (**`hasil_seleksi.zip`**, **`sebelum_hasil.zip`**, **`ditolak.zip`**) dan/atau versi foldernya, lengkap dengan folder **`laporan_seleksi/`** (`detail_audit_semua_foto.csv` termasuk mapping `exported_rel_path`, `ringkasan_per_folder.csv`, `ringkasan_seleksi.json`, `laporan_total_sebelum_sesudah.txt`, 5 grafik PNG, dan 3 contact sheet PNG).
 
 ## Struktur Proyek

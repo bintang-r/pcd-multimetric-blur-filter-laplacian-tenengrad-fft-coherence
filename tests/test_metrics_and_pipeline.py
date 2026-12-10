@@ -111,6 +111,37 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
             self.assertEqual(bf_rec.status, "TOLAK_BLUR_PARAH")
             self.assertGreater(bf_rec.back_focus_ratio, 8.0)
 
+            # Uji foto daun ter-crop berlatar putih bersih (>85% putih) -> HARUS LOLOS (bukan TOLAK_PENCAHAYAAN)
+            wb_im = Image.new("RGB", (320, 320), (255, 255, 255))
+            wb_d = ImageDraw.Draw(wb_im)
+            wb_d.polygon([(145, 25), (175, 25), (185, 295), (135, 295)], fill=(68, 152, 48))
+            for y_v in range(30, 290, 10):
+                wb_d.line([(142, y_v), (178, y_v)], fill=(140, 200, 85), width=2)
+            wb_d.ellipse([150, 130, 170, 160], fill=(120, 70, 30))
+            wb_path = ds_dir / "Kelas_Sehat" / "white_bg_crop.jpg"
+            wb_im.save(wb_path, quality=95)
+            wb_rec = evaluate_single_image((wb_path, "Kelas_Sehat"), ds_dir, cfg)
+            self.assertTrue(wb_rec.is_white_bg_crop)
+            self.assertIn(wb_rec.status, {"LOLOS_TAJAM", "LOLOS_SOFT_JELAS"})
+
+            # Uji foto putih polos tanpa objek -> HARUS DITOLAK TOLAK_PENCAHAYAAN
+            blank_path = ds_dir / "Kelas_Sehat" / "blank_white.jpg"
+            Image.new("RGB", (320, 320), (254, 254, 254)).save(blank_path, quality=95)
+            blank_rec = evaluate_single_image((blank_path, "Kelas_Sehat"), ds_dir, cfg)
+            self.assertEqual(blank_rec.status, "TOLAK_PENCAHAYAAN")
+
+            # Uji daun padi tajam bertulang vertikal sejajar (coherence tinggi tapi tajam) -> HARUS LOLOS_TAJAM
+            vein_im = Image.new("RGB", (320, 320), (45, 75, 35))
+            vd = ImageDraw.Draw(vein_im)
+            for x_v in range(110, 210, 4):
+                col = (95, 170, 50) if (x_v % 8 == 0) else (165, 210, 85)
+                vd.line([(x_v, 0), (x_v, 320)], fill=col, width=2)
+            vd.ellipse([148, 90, 162, 118], fill=(110, 50, 20))
+            vein_path = ds_dir / "Kelas_Sehat" / "sharp_parallel_veins.jpg"
+            vein_im.save(vein_path, quality=95)
+            vein_rec = evaluate_single_image((vein_path, "Kelas_Sehat"), ds_dir, cfg)
+            self.assertIn(vein_rec.status, {"LOLOS_TAJAM", "LOLOS_SOFT_JELAS"})
+
     def test_zip_analyze_and_export_via_job_manager(self) -> None:
         with TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -187,11 +218,11 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
 
             with zipfile.ZipFile(out_zip, "r") as zf:
                 names = set(zf.namelist())
-                self.assertIn("Kelas_Sehat/tajam_001_001.jpg", names)
-                self.assertIn("Kelas_Sehat/tajam_004_004.jpg", names)
-                self.assertIn("Kelas_Sehat/soft_jelas_001_005.jpg", names)
-                self.assertIn("Kelas_Hama/tajam_001_001.jpg", names)
-                self.assertIn("Kelas_Hama/tajam_003_003.jpg", names)
+                self.assertIn("Kelas_Sehat/tajam.001.001.jpg", names)
+                self.assertIn("Kelas_Sehat/tajam.004.004.jpg", names)
+                self.assertIn("Kelas_Sehat/soft.001.005.jpg", names)
+                self.assertIn("Kelas_Hama/tajam.001.001.jpg", names)
+                self.assertIn("Kelas_Hama/tajam.003.003.jpg", names)
                 self.assertEqual(len(names), 8)
 
             with zipfile.ZipFile(before_zip, "r") as zf:
@@ -220,9 +251,9 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
 
             with zipfile.ZipFile(out_zip, "r") as zf:
                 names_no_soft = set(zf.namelist())
-                self.assertIn("Kelas_Sehat/tajam_001_001.jpg", names_no_soft)
-                self.assertIn("Kelas_Sehat/tajam_004_004.jpg", names_no_soft)
-                self.assertFalse(any("soft_jelas_" in n for n in names_no_soft))
+                self.assertIn("Kelas_Sehat/tajam.001.001.jpg", names_no_soft)
+                self.assertIn("Kelas_Sehat/tajam.004.004.jpg", names_no_soft)
+                self.assertFalse(any("soft." in n for n in names_no_soft))
                 self.assertEqual(len(names_no_soft), 7)
 
             with zipfile.ZipFile(rej_zip, "r") as zf:
