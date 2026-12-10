@@ -353,11 +353,37 @@ def export_dataset_and_reports(
         df_audit_out.to_csv(dataset.report_path / "detail_audit_semua_foto.csv", index=False, encoding="utf-8")
         df_summary.to_csv(dataset.report_path / "ringkasan_per_folder.csv", index=False, encoding="utf-8")
 
+        # Daftar pasangan duplikat yang dibuang beserta file tajam yang dipertahankan
+        score_by_rel = {r.rel_path: r.quality_score for r in records}
+        dup_rows = [
+            {
+                "folder_kelas": r.folder_kelas,
+                "file_duplikat_dibuang": r.rel_path,
+                "file_asli_dipertahankan": r.dup_of,
+                "jenis_duplikat": r.dup_type or "DUPLIKAT",
+                "jarak_hamming": r.dup_hamming,
+                "skor_duplikat": r.quality_score,
+                "skor_asli_dipertahankan": score_by_rel.get(r.dup_of, 0.0),
+                "ukuran_dihemat_kb": r.file_size_kb,
+            }
+            for r in records
+            if r.status == "TOLAK_DUPLIKAT"
+        ]
+        pd.DataFrame(dup_rows).to_csv(
+            dataset.report_path / "daftar_duplikat_dibuang.csv", index=False, encoding="utf-8"
+        )
+
         tot_all = len(df_audit)
         tot_tajam = int((df_audit["status"] == "LOLOS_TAJAM").sum())
         tot_soft = int((df_audit["status"] == "LOLOS_SOFT_JELAS").sum())
         tot_pass = tot_tajam + tot_soft if settings.include_soft_jelas else tot_tajam
         tot_rej = tot_all - tot_pass
+        tot_dup = int((df_audit["status"] == "TOLAK_DUPLIKAT").sum())
+        tot_dup_md5 = int(((df_audit["status"] == "TOLAK_DUPLIKAT") & (df_audit["dup_type"] == "EKSAK_MD5")).sum())
+        tot_dup_dhash = int(((df_audit["status"] == "TOLAK_DUPLIKAT") & (df_audit["dup_type"] == "MIRIP_DHASH")).sum())
+        dup_saved_mb = round(
+            float(df_audit.loc[df_audit["status"] == "TOLAK_DUPLIKAT", "file_size_kb"].sum()) / 1024.0, 2
+        )
 
         summary_json = {
             "mode_seleksi": MODE_SELEKSI,
@@ -380,9 +406,19 @@ def export_dataset_and_reports(
                 "motion_blur": int((df_audit["status"] == "TOLAK_MOTION_BLUR").sum()),
                 "pencahayaan": int((df_audit["status"] == "TOLAK_PENCAHAYAAN").sum()),
                 "resolusi": int((df_audit["status"] == "TOLAK_RESOLUSI").sum()),
-                "duplikat": int((df_audit["status"] == "TOLAK_DUPLIKAT").sum()),
+                "duplikat": tot_dup,
                 "rusak": int((df_audit["status"] == "TOLAK_RUSAK").sum()),
                 "soft_tidak_diambil": 0 if settings.include_soft_jelas else tot_soft,
+            },
+            "analisis_duplikat": {
+                "aktif": bool(cfg.get("dedup_enabled", True)),
+                "cakupan": cfg.get("dedup_scope", "per_folder"),
+                "batas_hamming_dhash": int(cfg.get("dhash_hamming", 2)),
+                "total_duplikat_dibuang": tot_dup,
+                "duplikat_eksak_md5": tot_dup_md5,
+                "duplikat_mirip_dhash": tot_dup_dhash,
+                "persen_duplikat": round(tot_dup * 100.0 / max(tot_all, 1), 2),
+                "hemat_ruang_mb": dup_saved_mb,
             },
             "ringkasan_per_folder": df_summary.to_dict(orient="records"),
         }
@@ -429,7 +465,7 @@ def export_dataset_and_reports(
                 f"  - Motion Blur / Tersapu      : {summary_json['rincian_ditolak']['motion_blur']:,} citra",
                 f"  - Gelap / Silau / Polos      : {summary_json['rincian_ditolak']['pencahayaan']:,} citra",
                 f"  - Resolusi Terlalu Kecil     : {summary_json['rincian_ditolak']['resolusi']:,} citra",
-                f"  - Duplikat (MD5/dHash)       : {summary_json['rincian_ditolak']['duplikat']:,} citra",
+                f"  - Duplikat (MD5/dHash)       : {tot_dup:,} citra (Eksak MD5: {tot_dup_md5:,} | Mirip dHash: {tot_dup_dhash:,} | Hemat: {dup_saved_mb:.2f} MB)",
                 f"  - File Korup / Rusak         : {summary_json['rincian_ditolak']['rusak']:,} citra",
                 f"  - Soft Jelas Tidak Diambil   : {summary_json['rincian_ditolak']['soft_tidak_diambil']:,} citra",
                 "======================================================================================",
@@ -440,7 +476,7 @@ def export_dataset_and_reports(
         )
 
         if on_progress:
-            on_progress("report", 1, 3, "Menghasilkan 5 grafik diagnostik PNG...")
+            on_progress("report", 1, 3, "Menghasilkan 6 grafik diagnostik & analisis duplikat PNG...")
         generate_all_charts(
             df_audit,
             df_summary,
@@ -450,11 +486,11 @@ def export_dataset_and_reports(
         )
 
         if on_progress:
-            on_progress("report", 2, 3, "Menghasilkan contact sheet 3-zona...")
+            on_progress("report", 2, 3, "Menghasilkan contact sheet 4-zona (termasuk duplikat)...")
         samples = pick_zone_samples(records, max_items=15)
         build_contact_sheet(
             samples["rejected"],
-            title=f"ZONA 1 — DITOLAK (Borderline -> Terburuk) | Total Ditolak: {len(rejected_all):,}",
+            title=f"ZONA 1 — DITOLAK BLUR/KUALITAS | Total: {len(samples['rejected']):,}",
             title_color="#B91C1C",
             save_path=dataset.report_path / "sampel_01_ditolak_blur.png",
         )
@@ -470,6 +506,13 @@ def export_dataset_and_reports(
             title_color="#157A4B",
             save_path=dataset.report_path / "sampel_03_lolos_tajam.png",
         )
+        if samples.get("duplicate"):
+            build_contact_sheet(
+                samples["duplicate"],
+                title=f"ZONA 4 — DUPLIKAT DIBUANG (MD5 & dHash) | Total: {tot_dup:,}",
+                title_color="#4F46E5",
+                save_path=dataset.report_path / "sampel_04_duplikat_dibuang.png",
+            )
 
         if on_progress:
             on_progress("report", 3, 3, "Ekspor hasil_seleksi.zip, sebelum_hasil.zip, ditolak.zip & laporan selesai!")

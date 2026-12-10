@@ -22,7 +22,8 @@ _PLOT_LOCK = threading.Lock()
 
 
 def build_before_after_table(df_s: pd.DataFrame) -> pd.DataFrame:
-    """Bangun tabel ringkas Sebelum vs Sesudah beserta persentase + baris TOTAL."""
+    """Bangun tabel ringkas Sebelum vs Sesudah beserta duplikat & persentase + baris TOTAL."""
+    dup_col = df_s["Tolak_Duplikat"] if "Tolak_Duplikat" in df_s.columns else 0
     tbl = pd.DataFrame(
         {
             "Folder_Kelas": df_s["Folder_Kelas"],
@@ -30,6 +31,7 @@ def build_before_after_table(df_s: pd.DataFrame) -> pd.DataFrame:
             "Data_Sesudah (Terambil)": df_s["Total_Terambil"],
             "Tajam": df_s["Lolos_Tajam"],
             "Soft_Terambil": df_s["Lolos_Soft_Jelas"],
+            "Duplikat": dup_col,
             "Ditolak": df_s["Total_Ditolak"],
             "Persen_Terambil (%)": df_s["Persen_Terambil"],
             "Persen_Ditolak (%)": (100.0 - df_s["Persen_Terambil"]).round(1),
@@ -39,6 +41,7 @@ def build_before_after_table(df_s: pd.DataFrame) -> pd.DataFrame:
     tot_ses = int(tbl["Data_Sesudah (Terambil)"].sum())
     tot_tjm = int(tbl["Tajam"].sum())
     tot_sft = int(tbl["Soft_Terambil"].sum())
+    tot_dup = int(tbl["Duplikat"].sum())
     tot_tlk = int(tbl["Ditolak"].sum())
     pct_ok = round(tot_ses * 100.0 / max(tot_seb, 1), 1)
     pct_no = round(tot_tlk * 100.0 / max(tot_seb, 1), 1)
@@ -51,6 +54,7 @@ def build_before_after_table(df_s: pd.DataFrame) -> pd.DataFrame:
                 "Data_Sesudah (Terambil)": tot_ses,
                 "Tajam": tot_tjm,
                 "Soft_Terambil": tot_sft,
+                "Duplikat": tot_dup,
                 "Ditolak": tot_tlk,
                 "Persen_Terambil (%)": pct_ok,
                 "Persen_Ditolak (%)": pct_no,
@@ -333,6 +337,86 @@ def generate_all_charts(
             plt.close(fig)
             saved["grafik_05"] = p5
 
+        # 6) Analisis Deduplikasi (Duplikat Eksak MD5 vs Near-Duplicate dHash)
+        p6 = save_dir / "grafik_06_analisis_duplikat.png"
+        n_cls_d = max(len(df_s), 1)
+        fig_h6 = max(5.2, min(14.0, 0.55 * n_cls_d + 3.2))
+        fig, (ax_l, ax_r) = plt.subplots(
+            1, 2, figsize=(13.4, fig_h6), dpi=150, gridspec_kw={"width_ratios": [1.25, 1.0]}
+        )
+
+        dup_md5_col = df_s["Duplikat_MD5"].tolist() if "Duplikat_MD5" in df_s.columns else [0] * len(df_s)
+        dup_dh_col = df_s["Duplikat_dHash"].tolist() if "Duplikat_dHash" in df_s.columns else [0] * len(df_s)
+        tot_dup_md5 = int(sum(dup_md5_col))
+        tot_dup_dh = int(sum(dup_dh_col))
+        tot_dup_all = int(df_s["Tolak_Duplikat"].sum()) if "Tolak_Duplikat" in df_s.columns else (tot_dup_md5 + tot_dup_dh)
+        saved_mb = float(df_s["Hemat_Duplikat_MB"].sum()) if "Hemat_Duplikat_MB" in df_s.columns else 0.0
+        tot_other_rej = max(0, tot_tlk - tot_dup_all)
+
+        y_d = np.arange(len(df_s))
+        ax_l.barh(y_d, dup_md5_col, color="#4F46E5", height=0.56, label=f"Duplikat Eksak MD5 ({tot_dup_md5:,})")
+        ax_l.barh(y_d, dup_dh_col, left=dup_md5_col, color="#D97706", height=0.56, label=f"Near-Duplicate dHash ({tot_dup_dh:,})")
+        ax_l.set_yticks(y_d)
+        ax_l.set_yticklabels(df_s["Folder_Kelas"].tolist(), fontweight="bold")
+        ax_l.invert_yaxis()
+        totals_per_cls = [a + b for a, b in zip(dup_md5_col, dup_dh_col)]
+        max_d = max(totals_per_cls + [1])
+        ax_l.set_xlim(0, max_d * 1.28)
+        for idx_r, (t_d, s_tot) in enumerate(zip(totals_per_cls, df_s["Sebelum"].tolist())):
+            pct_d = t_d * 100.0 / max(s_tot, 1)
+            ax_l.text(t_d + max_d * 0.02, idx_r, f"{t_d:,} ({pct_d:.1f}%)", va="center", fontsize=8.5, fontweight="bold", color="#1E293B")
+        ax_l.set_xlabel("Jumlah Citra Duplikat Dibuang")
+        ax_l.set_title("Duplikat Dibuang per Folder/Kelas (MD5 vs dHash)", fontsize=11.5, fontweight="bold", pad=10)
+        ax_l.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2, frameon=True, facecolor="white", fontsize=8.5)
+
+        d_vals, d_labels, d_cols = [], [], []
+        for v, lbl, col in [
+            (tot_ses, f"Unik Terambil\n{tot_ses:,} ({tot_ses*100/max(tot_seb,1):.1f}%)", "#157A4B"),
+            (tot_dup_md5, f"Duplikat MD5\n{tot_dup_md5:,} ({tot_dup_md5*100/max(tot_seb,1):.1f}%)", "#4F46E5"),
+            (tot_dup_dh, f"Duplikat dHash\n{tot_dup_dh:,} ({tot_dup_dh*100/max(tot_seb,1):.1f}%)", "#D97706"),
+            (tot_other_rej, f"Ditolak Blur/Lainnya\n{tot_other_rej:,} ({tot_other_rej*100/max(tot_seb,1):.1f}%)", "#C8322B"),
+        ]:
+            if v > 0:
+                d_vals.append(v)
+                d_labels.append(lbl)
+                d_cols.append(col)
+        if d_vals:
+            ax_r.pie(
+                d_vals,
+                labels=d_labels,
+                colors=d_cols,
+                startangle=90,
+                counterclock=False,
+                wedgeprops={"width": 0.42, "edgecolor": "white", "linewidth": 2},
+                textprops={"fontsize": 9, "fontweight": "bold"},
+            )
+            ax_r.text(
+                0,
+                0,
+                f"DUPLIKAT\n{tot_dup_all:,}\n({tot_dup_all*100/max(tot_seb,1):.1f}%)\nHemat {saved_mb:.1f} MB",
+                ha="center",
+                va="center",
+                fontsize=9.8,
+                fontweight="bold",
+                color="#1E1B4B",
+            )
+        dedup_status_lbl = (
+            f"Aktif (Hamming <= {cfg.get('dhash_hamming', 2)}, {cfg.get('dedup_scope', 'per_folder')})"
+            if cfg.get("dedup_enabled", True)
+            else "Nonaktif"
+        )
+        ax_r.set_title("Proporsi Citra Unik vs Duplikat", fontsize=11.5, fontweight="bold", pad=10)
+        fig.suptitle(
+            f"Analisis Deduplikasi Citra — Status: {dedup_status_lbl}",
+            fontsize=12.8,
+            fontweight="bold",
+            y=0.98,
+        )
+        plt.tight_layout(rect=[0, 0, 1, 0.94])
+        fig.savefig(p6, dpi=150)
+        plt.close(fig)
+        saved["grafik_06"] = p6
+
     return saved
 
 
@@ -392,9 +476,15 @@ def build_contact_sheet(
 
 
 def pick_zone_samples(records: List[ImageAudit], max_items: int = 15) -> Dict[str, List[ImageAudit]]:
-    """Ambil sampel representatif untuk 3 zona (Ditolak Borderline, Soft Terambil, Tajam)."""
-    rejected = [r for r in records if r.status not in PASS_STATUSES and r.status != "TOLAK_RUSAK"]
+    """Ambil sampel representatif untuk 4 zona (Ditolak Blur, Soft Terambil, Tajam, & Duplikat)."""
+    rejected = [
+        r for r in records
+        if r.status not in PASS_STATUSES and r.status not in ("TOLAK_RUSAK", "TOLAK_DUPLIKAT")
+    ]
     rejected.sort(key=lambda r: r.quality_score, reverse=True)
+
+    duplicates = [r for r in records if r.status == "TOLAK_DUPLIKAT"]
+    duplicates.sort(key=lambda r: (r.dup_hamming if r.dup_hamming >= 0 else 99, -r.quality_score))
 
     soft = [r for r in records if r.status == "LOLOS_SOFT_JELAS"]
     soft.sort(key=lambda r: r.quality_score)
@@ -411,4 +501,5 @@ def pick_zone_samples(records: List[ImageAudit], max_items: int = 15) -> Dict[st
         "rejected": rejected[:max_items],
         "soft": soft[:max_items],
         "sharp": sharp_sample[:max_items],
+        "duplicate": duplicates[:max_items],
     }
