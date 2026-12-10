@@ -1,4 +1,4 @@
-"""Modul ekspor dataset hasil seleksi (ZIP / Folder), karantina ditolak, & laporan audit."""
+"""Modul ekspor dataset hasil seleksi (hasil_seleksi.zip, sebelum_hasil.zip, ditolak.zip) & laporan audit."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from PIL import Image, ImageOps
 
-from app.config import IMAGE_EXTS, MODE_SELEKSI, PASS_STATUSES, RunSettings
+from app.config import IMAGE_EXTS, MODE_SELEKSI, RunSettings, get_pass_statuses
 from app.core.archive import JobCancelledError, ProgressCallback, ResolvedDataset
 from app.core.metrics import ImageAudit
 from app.core.visualization import build_contact_sheet, generate_all_charts, pick_zone_samples
@@ -45,8 +45,61 @@ def _prepare_dir(target: Path, overwrite: bool) -> None:
     target.mkdir(parents=True, exist_ok=True)
 
 
+def build_export_relative_paths(
+    passed_records: List[ImageAudit],
+    rejected_records: List[ImageAudit],
+    rename_by_zone: bool,
+    copy_original: bool,
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Tentukan path tujuan relatif untuk setiap file lolos & ditolak.
+
+    Jika rename_by_zone=True, foto lolos diberi nama berurutan per folder/kelas
+    dengan format `<jenis>_<urutan_jenis>_<urutan_total_folder>`:
+      - LOLOS_TAJAM      -> tajam_001_001.jpg, tajam_002_002.jpg, ...
+      - LOLOS_SOFT_JELAS -> soft_jelas_001_005.jpg, soft_jelas_002_006.jpg, ...
+    """
+    pass_rel_map: Dict[str, str] = {}
+    rej_rel_map: Dict[str, str] = {}
+
+    if rename_by_zone:
+        by_folder: Dict[str, List[ImageAudit]] = {}
+        for r in passed_records:
+            by_folder.setdefault(r.folder_kelas, []).append(r)
+
+        for folder, grp in by_folder.items():
+            grp.sort(key=lambda x: (0 if x.status == "LOLOS_TAJAM" else 1, -x.quality_score, x.filename))
+            pad_total = max(3, len(str(len(grp))))
+            type_totals = {
+                "LOLOS_TAJAM": sum(1 for x in grp if x.status == "LOLOS_TAJAM"),
+                "LOLOS_SOFT_JELAS": sum(1 for x in grp if x.status == "LOLOS_SOFT_JELAS"),
+            }
+            type_counts: Dict[str, int] = {}
+            for folder_idx, r in enumerate(grp, 1):
+                prefix = "tajam" if r.status == "LOLOS_TAJAM" else "soft_jelas"
+                type_idx = type_counts.get(r.status, 0) + 1
+                type_counts[r.status] = type_idx
+                pad_type = max(3, len(str(max(type_totals.get(r.status, 1), 1))))
+                ext = (Path(r.filename).suffix.lower() or ".jpg") if copy_original else ".jpg"
+                new_name = f"{prefix}_{type_idx:0{pad_type}d}_{folder_idx:0{pad_total}d}{ext}"
+                rel_dst = new_name if folder == "(root)" else f"{folder}/{new_name}"
+                pass_rel_map[r.rel_path] = rel_dst
+    else:
+        for r in passed_records:
+            if copy_original:
+                pass_rel_map[r.rel_path] = r.rel_path
+            else:
+                pass_rel_map[r.rel_path] = Path(r.rel_path).with_suffix(".jpg").as_posix()
+
+    for r in rejected_records:
+        bucket = "SOFT_JELAS_TIDAK_DIAMBIL" if r.status == "LOLOS_SOFT_JELAS" else r.status
+        rej_rel_map[r.rel_path] = f"{bucket}/{r.rel_path}"
+
+    return pass_rel_map, rej_rel_map
+
+
 def _export_batch_to_dir(
     recs: List[ImageAudit],
+    rel_map: Dict[str, str],
     target_dir: Path,
     is_reject: bool,
     settings: RunSettings,
@@ -64,12 +117,12 @@ def _export_batch_to_dir(
         src = Path(rec.filepath)
         if not src.exists():
             return
+        rel_dst = rel_map.get(rec.rel_path, rec.rel_path)
+        dst = target_dir / rel_dst
         if is_reject:
-            dst = target_dir / rec.status / rec.rel_path
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
         else:
-            dst = target_dir / rec.rel_path
             _export_one_file(src, dst, settings.copy_original, settings.resize_max, settings.jpeg_quality)
 
     with ThreadPoolExecutor(max_workers=settings.workers) as ex:
@@ -103,6 +156,30 @@ def _make_zip_with_progress(
     return zip_path
 
 
+def _make_before_zip_direct(
+    records: List[ImageAudit],
+    zip_path: Path,
+    on_progress: Optional[ProgressCallback],
+    cancel_event: Optional[threading.Event],
+) -> Path:
+    """Kemas seluruh citra awal langsung menjadi sebelum_hasil.zip tanpa staging ganda."""
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = [r for r in records if Path(r.filepath).exists()]
+    total = max(len(existing), 1)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for idx, rec in enumerate(existing, 1):
+            _check_cancel(cancel_event)
+            zf.write(Path(rec.filepath), arcname=rec.rel_path)
+            if on_progress and (idx == len(existing) or idx % 25 == 0):
+                on_progress(
+                    "export_before",
+                    idx,
+                    total,
+                    f"Mengemas sebelum_hasil.zip: {idx:,}/{len(existing):,} file",
+                )
+    return zip_path
+
+
 def export_dataset_and_reports(
     dataset: ResolvedDataset,
     records: List[ImageAudit],
@@ -114,7 +191,7 @@ def export_dataset_and_reports(
     on_progress: Optional[ProgressCallback] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
-    """Ekspor foto lolos, karantina foto ditolak, laporan CSV/JSON/TXT, grafik, dan contact sheet."""
+    """Ekspor hasil_seleksi.zip, sebelum_hasil.zip, ditolak.zip (+ folder opsional) & laporan."""
     if dataset.output_path.resolve() == dataset.input_path.resolve():
         raise ValueError("Folder output tidak boleh sama dengan folder input.")
     if dataset.reject_path.resolve() == dataset.input_path.resolve():
@@ -122,22 +199,34 @@ def export_dataset_and_reports(
 
     want_zip = settings.export_format in ("zip", "both")
     want_folder = settings.export_format in ("folder", "both")
+    pass_statuses = get_pass_statuses(settings.include_soft_jelas)
 
     dataset.base_out.mkdir(parents=True, exist_ok=True)
     dataset.report_path.mkdir(parents=True, exist_ok=True)
 
-    passed_records = [r for r in records if r.status in PASS_STATUSES]
-    rejected_all = [r for r in records if r.status not in PASS_STATUSES]
+    passed_records = [r for r in records if r.status in pass_statuses]
+    rejected_all = [r for r in records if r.status not in pass_statuses]
+
+    pass_rel_map, rej_rel_map = build_export_relative_paths(
+        passed_records=passed_records,
+        rejected_records=rejected_all,
+        rename_by_zone=settings.rename_by_zone,
+        copy_original=settings.copy_original,
+    )
 
     local_stage = cache_root / "_work_export" / dataset.dataset_name
     stage_pass = local_stage / "hasil_seleksi"
-    stage_rej = local_stage / "ditolak_blur"
+    stage_rej = local_stage / "ditolak"
 
-    output_zip = dataset.base_out / f"{dataset.dataset_name}_hasil_seleksi.zip"
-    reject_zip = dataset.base_out / f"{dataset.dataset_name}_ditolak_blur.zip"
+    output_zip = dataset.base_out / "hasil_seleksi.zip"
+    before_zip = dataset.base_out / "sebelum_hasil.zip"
+    reject_zip = dataset.base_out / "ditolak.zip"
+
     saved_outputs: Dict[str, Optional[str]] = {
         "output_dir": None,
         "output_zip": None,
+        "before_dir": None,
+        "before_zip": None,
         "reject_dir": None,
         "reject_zip": None,
         "report_dir": str(dataset.report_path),
@@ -147,6 +236,7 @@ def export_dataset_and_reports(
         if want_zip:
             _export_batch_to_dir(
                 passed_records,
+                pass_rel_map,
                 stage_pass,
                 is_reject=False,
                 settings=settings,
@@ -158,15 +248,25 @@ def export_dataset_and_reports(
             _make_zip_with_progress(
                 stage_pass,
                 output_zip,
-                desc="Mengemas ZIP hasil seleksi",
+                desc="Mengemas hasil_seleksi.zip",
                 on_progress=on_progress,
                 cancel_event=cancel_event,
             )
             saved_outputs["output_zip"] = str(output_zip)
 
+            if settings.save_before_archive and records:
+                _make_before_zip_direct(
+                    records=records,
+                    zip_path=before_zip,
+                    on_progress=on_progress,
+                    cancel_event=cancel_event,
+                )
+                saved_outputs["before_zip"] = str(before_zip)
+
             if settings.save_rejected and rejected_all:
                 _export_batch_to_dir(
                     rejected_all,
+                    rej_rel_map,
                     stage_rej,
                     is_reject=True,
                     settings=settings,
@@ -178,7 +278,7 @@ def export_dataset_and_reports(
                 _make_zip_with_progress(
                     stage_rej,
                     reject_zip,
-                    desc="Mengemas ZIP karantina ditolak",
+                    desc="Mengemas ditolak.zip",
                     on_progress=on_progress,
                     cancel_event=cancel_event,
                 )
@@ -189,22 +289,38 @@ def export_dataset_and_reports(
                 shutil.rmtree(dataset.output_path)
             if want_zip and stage_pass.exists():
                 if on_progress:
-                    on_progress("export_folder", 0, 1, "Menyalin folder hasil seleksi...")
+                    on_progress("export_folder", 0, 1, "Menyalin folder hasil_seleksi...")
                 shutil.copytree(stage_pass, dataset.output_path, dirs_exist_ok=True)
                 if on_progress:
-                    on_progress("export_folder", 1, 1, "Folder hasil seleksi selesai disalin.")
+                    on_progress("export_folder", 1, 1, "Folder hasil_seleksi selesai disalin.")
             else:
                 _export_batch_to_dir(
                     passed_records,
+                    pass_rel_map,
                     dataset.output_path,
                     is_reject=False,
                     settings=settings,
                     phase="export_folder",
-                    desc="Menyalin foto lolos ke folder",
+                    desc="Menyalin foto lolos ke folder hasil_seleksi",
                     on_progress=on_progress,
                     cancel_event=cancel_event,
                 )
             saved_outputs["output_dir"] = str(dataset.output_path)
+
+            if settings.save_before_archive and records:
+                before_rel_map = {r.rel_path: r.rel_path for r in records}
+                _export_batch_to_dir(
+                    records,
+                    before_rel_map,
+                    dataset.before_path,
+                    is_reject=True,
+                    settings=settings,
+                    phase="export_before",
+                    desc="Menyalin citra awal ke folder sebelum_hasil",
+                    on_progress=on_progress,
+                    cancel_event=cancel_event,
+                )
+                saved_outputs["before_dir"] = str(dataset.before_path)
 
             if settings.save_rejected and rejected_all:
                 if settings.overwrite_output and dataset.reject_path.exists():
@@ -214,33 +330,40 @@ def export_dataset_and_reports(
                 else:
                     _export_batch_to_dir(
                         rejected_all,
+                        rej_rel_map,
                         dataset.reject_path,
                         is_reject=True,
                         settings=settings,
                         phase="export_reject",
-                        desc="Menyalin foto ditolak ke folder",
+                        desc="Menyalin foto ditolak ke folder ditolak",
                         on_progress=on_progress,
                         cancel_event=cancel_event,
                     )
                 saved_outputs["reject_dir"] = str(dataset.reject_path)
 
-        # Simpan Laporan Audit & Grafik
+        # Simpan Laporan Audit & Grafik (tambahkan kolom exported_rel_path)
         _check_cancel(cancel_event)
         if on_progress:
             on_progress("report", 0, 3, "Menulis laporan CSV, JSON, dan ringkasan TXT...")
 
-        df_audit.to_csv(dataset.report_path / "detail_audit_semua_foto.csv", index=False, encoding="utf-8")
+        df_audit_out = df_audit.copy()
+        df_audit_out["exported_rel_path"] = df_audit_out["rel_path"].map(
+            lambda rp: pass_rel_map.get(rp) or rej_rel_map.get(rp) or ""
+        )
+        df_audit_out.to_csv(dataset.report_path / "detail_audit_semua_foto.csv", index=False, encoding="utf-8")
         df_summary.to_csv(dataset.report_path / "ringkasan_per_folder.csv", index=False, encoding="utf-8")
 
         tot_all = len(df_audit)
         tot_tajam = int((df_audit["status"] == "LOLOS_TAJAM").sum())
         tot_soft = int((df_audit["status"] == "LOLOS_SOFT_JELAS").sum())
-        tot_pass = tot_tajam + tot_soft
+        tot_pass = tot_tajam + tot_soft if settings.include_soft_jelas else tot_tajam
         tot_rej = tot_all - tot_pass
 
         summary_json = {
             "mode_seleksi": MODE_SELEKSI,
             "preset_toleransi": settings.preset,
+            "ambil_soft_jelas": settings.include_soft_jelas,
+            "penamaan_otomatis_zona": settings.rename_by_zone,
             "input_source": str(dataset.source_path),
             "input_type": "zip" if dataset.is_archive_input else "folder",
             "format_simpan": settings.export_format,
@@ -259,6 +382,7 @@ def export_dataset_and_reports(
                 "resolusi": int((df_audit["status"] == "TOLAK_RESOLUSI").sum()),
                 "duplikat": int((df_audit["status"] == "TOLAK_DUPLIKAT").sum()),
                 "rusak": int((df_audit["status"] == "TOLAK_RUSAK").sum()),
+                "soft_tidak_diambil": 0 if settings.include_soft_jelas else tot_soft,
             },
             "ringkasan_per_folder": df_summary.to_dict(orient="records"),
         }
@@ -271,9 +395,12 @@ def export_dataset_and_reports(
             "  LAPORAN SELEKSI CITRA BLUR MULTI-METRIK (MODE: AMBIL SEMUA)",
             "======================================================================================",
             f"Preset Toleransi  : {settings.preset}",
+            f"Ambil Soft Jelas  : {'Ya (Tajam + Soft Jelas)' if settings.include_soft_jelas else 'Tidak (Hanya Tajam)'}",
+            f"Penamaan File     : {'Otomatis (tajam_001_001, soft_jelas_001_002)' if settings.rename_by_zone else 'Nama Asli'}",
             f"Sumber Input      : {dataset.source_path}",
-            f"Format Simpan     : {settings.export_format}",
-            f"Output Utama      : {saved_outputs['output_zip'] or saved_outputs['output_dir']}",
+            f"Output Seleksi    : {saved_outputs['output_zip'] or saved_outputs['output_dir']}",
+            f"Arsip Sebelum     : {saved_outputs['before_zip'] or saved_outputs['before_dir'] or '-'}",
+            f"Arsip Ditolak     : {saved_outputs['reject_zip'] or saved_outputs['reject_dir'] or '-'}",
             f"Deduplikasi       : {'Aktif' if cfg['dedup_enabled'] else 'Nonaktif (Ambil Semua)'}",
             "",
             "--------------------------------------------------------------------------------------",
@@ -304,6 +431,7 @@ def export_dataset_and_reports(
                 f"  - Resolusi Terlalu Kecil     : {summary_json['rincian_ditolak']['resolusi']:,} citra",
                 f"  - Duplikat (MD5/dHash)       : {summary_json['rincian_ditolak']['duplikat']:,} citra",
                 f"  - File Korup / Rusak         : {summary_json['rincian_ditolak']['rusak']:,} citra",
+                f"  - Soft Jelas Tidak Diambil   : {summary_json['rincian_ditolak']['soft_tidak_diambil']:,} citra",
                 "======================================================================================",
             ]
         )
@@ -313,7 +441,13 @@ def export_dataset_and_reports(
 
         if on_progress:
             on_progress("report", 1, 3, "Menghasilkan 5 grafik diagnostik PNG...")
-        generate_all_charts(df_audit, df_summary, cfg, save_dir=dataset.report_path)
+        generate_all_charts(
+            df_audit,
+            df_summary,
+            cfg,
+            save_dir=dataset.report_path,
+            include_soft_jelas=settings.include_soft_jelas,
+        )
 
         if on_progress:
             on_progress("report", 2, 3, "Menghasilkan contact sheet 3-zona...")
@@ -326,7 +460,7 @@ def export_dataset_and_reports(
         )
         build_contact_sheet(
             samples["soft"],
-            title=f"ZONA 2 — LOLOS AGAK SOFT TAPI JELAS (TERAMBIL) | Total: {tot_soft:,}",
+            title=f"ZONA 2 — SOFT JELAS ({'TERAMBIL' if settings.include_soft_jelas else 'TIDAK DIAMBIL'}) | Total: {tot_soft:,}",
             title_color="#B45309",
             save_path=dataset.report_path / "sampel_02_lolos_soft_terambil.png",
         )
@@ -338,7 +472,7 @@ def export_dataset_and_reports(
         )
 
         if on_progress:
-            on_progress("report", 3, 3, "Ekspor dataset & seluruh laporan selesai!")
+            on_progress("report", 3, 3, "Ekspor hasil_seleksi.zip, sebelum_hasil.zip, ditolak.zip & laporan selesai!")
     finally:
         if local_stage.exists():
             shutil.rmtree(local_stage, ignore_errors=True)
