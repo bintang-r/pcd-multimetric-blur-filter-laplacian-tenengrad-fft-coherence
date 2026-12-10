@@ -13,6 +13,9 @@ Aplikasi **Desktop Lokal (Native Windows GUI — tanpa server/API)** untuk menye
 ### 3. Pratinjau 3-Zona (Ditolak, Soft Terambil, & Tajam)
 ![Tampilan Desktop — Pratinjau 3-Zona](docs/screenshots/desktop_3zona.png)
 
+### 4. Riwayat Proses Persisten (Tersimpan Antar Sesi)
+![Tampilan Desktop — Riwayat Proses](docs/screenshots/desktop_riwayat.png)
+
 ## Metode Filterisasi (Fusi 6 Metrik + Keputusan 3-Zona)
 
 Setiap citra dievaluasi secara paralel pada resolusi proporsional (*aspect-preserving*, sisi terpanjang `320 px`) menggunakan 6 metrik saling melengkapi:
@@ -42,6 +45,7 @@ Hasil dipetakan ke **3 Zona Keputusan**:
   4. Peta Sebaran Multi-Metrik Ketajaman (Defocus & Motion Blur).
   5. Distribusi Skor Kualitas (0–100) Sebelum vs Sesudah.
 - **Pratinjau 3-Zona & Eksplorasi Audit Data:** galeri thumbnail interaktif + jendela inspeksi foto resolusi penuh beserta nilai 6 metrik.
+- **Riwayat Pengolahan Persisten (SQLite):** setiap sesi analisis & ekspor otomatis tersimpan beserta 5 grafik dan data auditnya. Saat aplikasi dibuka ulang, sesi terakhir otomatis dimuat kembali dan seluruh riwayat sebelumnya dapat dibuka kembali dari tab **Riwayat Proses**.
 - **Ekspor Lengkap Non-Destruktif:** file asli tidak pernah diubah; mendukung format **ZIP cepat (`ZIP_STORED`)**, **Folder**, atau **ZIP + Folder**, lengkap dengan karantina ditolak, `CSV`, `JSON`, `TXT`, 5 grafik PNG, dan 3 contact sheet PNG.
 
 ## Struktur Proyek
@@ -56,6 +60,7 @@ Hasil dipetakan ke **3 Zona Keputusan**:
 │   │   ├── visualization.py    # Generator 5 grafik diagnostik & 3-zona contact sheet
 │   │   └── exporter.py         # Ekspor multi-thread (ZIP/Folder) & laporan audit
 │   ├── services/
+│   │   ├── history_store.py    # Penyimpanan riwayat persisten (SQLite + JSON + grafik per sesi)
 │   │   └── job_manager.py      # Eksekusi latar belakang, pelacakan progres & pembatalan
 │   └── gui/
 │       ├── theme.py            # Tema visual desktop & Windows DPI awareness
