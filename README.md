@@ -53,30 +53,51 @@ Hasil dipetakan ke **3 Zona Keputusan**:
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── build-windows-exe.yml # Auto-build Windows .exe & publikasi GitHub Release
 ├── app/
 │   ├── config.py               # Preset Toleran/Sedang/Ketat/Custom & konfigurasi
 │   ├── core/
 │   │   ├── archive.py          # Ekstraksi arsip aman + cache (.extract_done) & pemindaian gambar
 │   │   ├── metrics.py          # Mesin 6-metrik ketajaman, keputusan 3-zona & deduplikasi MD5/dHash
 │   │   ├── visualization.py    # Generator 5 grafik diagnostik & 3-zona contact sheet
-│   │   └── exporter.py         # Ekspor multi-thread (ZIP/Folder) & laporan audit
+│   │   └── exporter.py         # Ekspor multi-thread (hasil_seleksi/sebelum_hasil/ditolak) & laporan
 │   ├── services/
 │   │   ├── history_store.py    # Penyimpanan riwayat persisten (SQLite + JSON + grafik per sesi)
 │   │   └── job_manager.py      # Eksekusi latar belakang, pelacakan progres & pembatalan
 │   └── gui/
 │       ├── theme.py            # Tema visual desktop & Windows DPI awareness
 │       ├── inspector.py        # Popup inspeksi citra/grafik penuh & buka Explorer
-│       └── main_window.py      # Jendela desktop utama (input, progress bar, tabel, grafik, 3-zona)
+│       └── main_window.py      # Jendela desktop utama (input, progress bar, tabel, grafik, 3-zona, riwayat)
+├── docs/screenshots/           # Screenshot tampilan aplikasi desktop
 ├── tests/
 │   └── test_metrics_and_pipeline.py
-├── run.py                      # Entry point aplikasi desktop
+├── FilterCitraMultiMetrik.spec # Konfigurasi PyInstaller untuk compile .exe Windows
+├── build_exe.bat               # Script 1-klik compile ke FilterCitraMultiMetrik.exe
+├── run.py                      # Entry point aplikasi desktop (mendukung mode .exe & Python)
 ├── start.bat                   # Launcher 1-klik Windows (pythonw)
-└── requirements.txt
+├── requirements.txt            # Dependensi runtime
+└── requirements-build.txt      # Dependensi build PyInstaller
 ```
 
-## Cara Menjalankan
+## Cara Download & Menjalankan Aplikasi
 
-1. Pastikan dependensi Python terpasang:
+### Opsi 1: Download Aplikasi `.exe` Siap Pakai (Windows x64 — Tanpa Install Python)
+
+1. Buka halaman **[Releases](../../releases)** pada repository GitHub ini.
+2. Pada rilis terbaru (misal `v2.0.0`), unduh salah satu file di bagian **Assets**:
+   - **`FilterCitraMultiMetrik.exe`** (langsung jalankan), atau
+   - **`FilterCitraMultiMetrik-Windows-x64.zip`** (ekstrak terlebih dahulu, lalu jalankan `FilterCitraMultiMetrik.exe`).
+3. Klik dua kali **`FilterCitraMultiMetrik.exe`**.
+   > **Catatan Windows SmartScreen:** Karena aplikasi ini belum memiliki sertifikat digital berbayar (*code signing*), Windows Defender SmartScreen mungkin menampilkan peringatan *"Windows protected your PC"*. Klik **More info** → **Run anyway**.
+4. Saat berjalan sebagai `.exe`, folder `.work_cache/` (termasuk database riwayat `history.db` dan cache grafik) otomatis tersimpan di folder yang sama dengan file `.exe` sehingga riwayat tetap aman saat aplikasi ditutup dan dibuka kembali.
+
+---
+
+### Opsi 2: Menjalankan dari Source Code Python
+
+1. Pastikan Python 3.10+ terpasang, lalu instal dependensi:
    ```bash
    pip install -r requirements.txt
    ```
@@ -85,7 +106,40 @@ Hasil dipetakan ke **3 Zona Keputusan**:
    python run.py
    ```
    Atau klik dua kali file **`start.bat`**.
-3. Pilih file **`.zip`** atau **folder dataset**, atur preset (default: `Toleran`), klik **Mulai Analisis (Dry-Run)** untuk melihat progress bar, tabel, 5 grafik, dan pratinjau 3-zona, lalu klik **Ekspor Hasil & Laporan**.
+3. Pilih file **`.zip`** atau **folder dataset**, atur preset (default: `Toleran`) & checkbox **Ambil foto Soft Jelas** / **Nama urut**, klik **Mulai Analisis (Dry-Run)** untuk melihat progress bar, tabel, 5 grafik, dan pratinjau 3-zona, lalu klik **Ekspor Hasil & Laporan**.
+
+---
+
+## Cara Compile Sendiri Menjadi `.exe` (Windows)
+
+### Cara Cepat (1 Klik di Windows)
+1. Pastikan Python & `pip` sudah terpasang di laptop Windows Anda.
+2. Klik dua kali file **`build_exe.bat`** di folder root proyek.
+3. Script otomatis menginstal `PyInstaller` (jika belum ada), menjalankan build dari `FilterCitraMultiMetrik.spec`, dan membuka folder **`dist\`**.
+4. File aplikasi siap pakai tersedia di:
+   ```text
+   dist\FilterCitraMultiMetrik.exe
+   ```
+
+### Cara Manual via Terminal / PowerShell
+```powershell
+# 1. Instal dependensi aplikasi + PyInstaller
+pip install -r requirements-build.txt
+
+# 2. Compile menjadi 1 file executable Windows (tanpa jendela console)
+python -m PyInstaller --clean --noconfirm FilterCitraMultiMetrik.spec
+```
+Hasil kompilasi akan berada di **`dist/FilterCitraMultiMetrik.exe`** dan dapat langsung dibagikan/dipindahkan ke komputer Windows lain tanpa perlu menginstal Python.
+
+### Auto-Build & Rilis Download Otomatis via GitHub Actions
+Repository ini sudah dilengkapi workflow [`.github/workflows/build-windows-exe.yml`](.github/workflows/build-windows-exe.yml):
+- **Build & Publish ke halaman Releases otomatis:** cukup buat dan push tag versi:
+  ```bash
+  git tag v2.0.0
+  git push origin v2.0.0
+  ```
+  GitHub Actions akan otomatis menjalankan pengujian, mem-build `FilterCitraMultiMetrik.exe` & `FilterCitraMultiMetrik-Windows-x64.zip`, lalu menerbitkannya ke halaman **Releases** agar langsung bisa di-download.
+- **Build manual tanpa tag:** buka tab **Actions → Build Windows Desktop EXE → Run workflow**, lalu unduh hasil build dari bagian **Artifacts**.
 
 ## Pengujian Otomatis
 
