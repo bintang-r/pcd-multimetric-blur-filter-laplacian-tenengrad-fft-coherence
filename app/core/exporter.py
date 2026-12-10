@@ -54,9 +54,9 @@ def build_export_relative_paths(
     """Tentukan path tujuan relatif untuk setiap file lolos & ditolak.
 
     Jika rename_by_zone=True, foto lolos diberi nama berurutan per folder/kelas
-    dengan format `<jenis>_<urutan_jenis>_<urutan_total_folder>`:
-      - LOLOS_TAJAM      -> tajam_001_001.jpg, tajam_002_002.jpg, ...
-      - LOLOS_SOFT_JELAS -> soft_jelas_001_005.jpg, soft_jelas_002_006.jpg, ...
+    dengan format `<jenis>.<urutan_jenis>.<urutan_total_folder>`:
+      - LOLOS_TAJAM      -> tajam.001.001.jpg, tajam.002.002.jpg, ...
+      - LOLOS_SOFT_JELAS -> soft.001.005.jpg, soft.002.006.jpg, ...
     """
     pass_rel_map: Dict[str, str] = {}
     rej_rel_map: Dict[str, str] = {}
@@ -75,12 +75,12 @@ def build_export_relative_paths(
             }
             type_counts: Dict[str, int] = {}
             for folder_idx, r in enumerate(grp, 1):
-                prefix = "tajam" if r.status == "LOLOS_TAJAM" else "soft_jelas"
+                prefix = "tajam" if r.status == "LOLOS_TAJAM" else "soft"
                 type_idx = type_counts.get(r.status, 0) + 1
                 type_counts[r.status] = type_idx
                 pad_type = max(3, len(str(max(type_totals.get(r.status, 1), 1))))
                 ext = (Path(r.filename).suffix.lower() or ".jpg") if copy_original else ".jpg"
-                new_name = f"{prefix}_{type_idx:0{pad_type}d}_{folder_idx:0{pad_total}d}{ext}"
+                new_name = f"{prefix}.{type_idx:0{pad_type}d}.{folder_idx:0{pad_total}d}{ext}"
                 rel_dst = new_name if folder == "(root)" else f"{folder}/{new_name}"
                 pass_rel_map[r.rel_path] = rel_dst
     else:
@@ -432,7 +432,7 @@ def export_dataset_and_reports(
             "======================================================================================",
             f"Preset Toleransi  : {settings.preset}",
             f"Ambil Soft Jelas  : {'Ya (Tajam + Soft Jelas)' if settings.include_soft_jelas else 'Tidak (Hanya Tajam)'}",
-            f"Penamaan File     : {'Otomatis (tajam_001_001, soft_jelas_001_002)' if settings.rename_by_zone else 'Nama Asli'}",
+            f"Penamaan File     : {'Otomatis (tajam.001.001, soft.001.002)' if settings.rename_by_zone else 'Nama Asli'}",
             f"Sumber Input      : {dataset.source_path}",
             f"Output Seleksi    : {saved_outputs['output_zip'] or saved_outputs['output_dir']}",
             f"Arsip Sebelum     : {saved_outputs['before_zip'] or saved_outputs['before_dir'] or '-'}",

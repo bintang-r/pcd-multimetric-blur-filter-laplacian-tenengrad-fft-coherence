@@ -284,7 +284,7 @@ class FilterCitraApp(tk.Tk):
         ).pack(anchor="w", pady=(4, 0))
         ttk.Checkbutton(
             inner,
-            text="Nama urut (tajam_001_001, soft_jelas_...)",
+            text="Nama urut (tajam.001.001 / soft.001.002)",
             variable=self.var_rename_zone,
         ).pack(anchor="w", pady=(3, 0))
         ttk.Checkbutton(
