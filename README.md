@@ -7,8 +7,10 @@ Aplikasi **Desktop Lokal (Native Windows GUI — tanpa server/API)** untuk menye
 ### 1. Panel Input ZIP/Folder, Progress Bar & Ringkasan Tabel
 ![Tampilan Utama Desktop — Ringkasan & Tabel](docs/screenshots/desktop_ringkasan.png)
 
-### 2. Grafik Diagnostik Hasil Seleksi (5 Grafik)
+### 2. Grafik Diagnostik & Analisis Duplikat (6 Grafik)
 ![Tampilan Desktop — Grafik Diagnostik](docs/screenshots/desktop_grafik.png)
+
+![Tampilan Desktop — Grafik Analisis Duplikat](docs/screenshots/desktop_duplikat.png)
 
 ### 3. Pratinjau 3-Zona (Ditolak, Soft Terambil, & Tajam)
 ![Tampilan Desktop — Pratinjau 3-Zona](docs/screenshots/desktop_3zona.png)
@@ -39,12 +41,14 @@ Hasil dipetakan ke **3 Zona Keputusan**:
 - **100% Desktop Native (Tanpa Server / Browser / API):** langsung dijalankan dengan `python run.py` atau klik 2x `start.bat`.
 - **Input File ZIP atau Folder:** mendukung file `.zip` / `.rar` / `.7z` maupun folder gambar bertingkat langsung lewat dialog pilih file/folder native Windows.
 - **Progress Bar Real-Time:** menampilkan fase proses (`Ekstraksi Arsip`, `Pemindaian Folder`, `Analisis 6-Metrik`, `Pembuatan Grafik`, `Ekspor`), jumlah file terproses, kecepatan (`file/dtk`), waktu berjalan, estimasi sisa waktu (ETA), dan tombol **Hentikan Proses**.
-- **5 Grafik Diagnostik Langsung di Dalam Jendela Aplikasi:**
+- **6 Grafik Diagnostik & Analisis Duplikat Langsung di Dalam Jendela Aplikasi:**
   1. Ringkasan Total Sebelum vs Sesudah & Persentase (Bar + Donut).
   2. Perbandingan Sebelum, Terambil & Ditolak per Folder/Kelas.
   3. Komposisi Status 3-Zona.
   4. Peta Sebaran Multi-Metrik Ketajaman (Defocus & Motion Blur).
   5. Distribusi Skor Kualitas (0–100) Sebelum vs Sesudah.
+  6. **Analisis Deduplikasi (MD5 Eksak vs Near-Duplicate dHash)** — jumlah duplikat per kelas, proporsi unik vs duplikat, dan total ruang penyimpanan (MB) yang dihemat.
+- **Deduplikasi Otomatis (Aktif Secara Default):** otomatis membuang foto duplikat eksak (**MD5**) maupun duplikat visual hasil kompres/re-encode (**64-bit Perceptual dHash**) sambil mempertahankan versi yang paling tajam, mendukung cakupan **Per folder/kelas** atau **Lintas seluruh folder**, lengkap dengan laporan pasangan **`daftar_duplikat_dibuang.csv`** dan galeri **Zona 4: Duplikat Dibuang**.
 - **Pratinjau 3-Zona & Eksplorasi Audit Data:** galeri thumbnail interaktif + jendela inspeksi foto resolusi penuh beserta nilai 6 metrik.
 - **Riwayat Pengolahan Persisten (SQLite):** setiap sesi analisis & ekspor otomatis tersimpan beserta 5 grafik dan data auditnya. Saat aplikasi dibuka ulang, sesi terakhir otomatis dimuat kembali dan seluruh riwayat sebelumnya dapat dibuka kembali dari tab **Riwayat Proses**.
 - **Kontrol Soft Jelas & Penamaan Otomatis Berurutan:** dilengkapi checkbox **Ambil foto Soft Jelas (`LOLOS_SOFT_JELAS`)** (default aktif, dapat diubah langsung tanpa pindai ulang) serta checkbox penamaan otomatis berurutan per folder/kelas dengan format `<jenis>_<urutan_jenis>_<urutan_total_folder>` (contoh: `tajam_001_001.jpg`, `tajam_002_002.jpg`, `soft_jelas_001_003.jpg`, `soft_jelas_002_004.jpg`) agar jumlah jenis dan total file per folder langsung terbaca.
