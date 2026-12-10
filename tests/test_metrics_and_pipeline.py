@@ -91,6 +91,21 @@ class TestDesktopMultiMetricPipeline(unittest.TestCase):
             self.assertEqual(tiny_rec.status, "TOLAK_RESOLUSI")
             self.assertEqual(corrupt_rec.status, "TOLAK_RUSAK")
 
+            # Uji kasus back-focused (tepi/latar rumput tajam, objek tengah buram parah -> HARUS DITOLAK)
+            bf_arr = np.full((320, 320, 3), 120, dtype=np.uint8)
+            rng = np.random.default_rng(7)
+            bf_arr[:55, :, :] = rng.integers(10, 245, size=(55, 320, 3), dtype=np.uint8)
+            bf_arr[-50:, :, :] = rng.integers(10, 245, size=(50, 320, 3), dtype=np.uint8)
+            bf_center = Image.fromarray(np.full((215, 320, 3), [105, 145, 95], dtype=np.uint8))
+            bf_center = bf_center.filter(ImageFilter.GaussianBlur(radius=14))
+            bf_arr[55:270, :, :] = np.asarray(bf_center)
+            bf_path = ds_dir / "Kelas_Sehat" / "back_focused.jpg"
+            Image.fromarray(bf_arr).save(bf_path, quality=92)
+
+            bf_rec = evaluate_single_image((bf_path, "Kelas_Sehat"), ds_dir, cfg)
+            self.assertEqual(bf_rec.status, "TOLAK_BLUR_PARAH")
+            self.assertGreater(bf_rec.back_focus_ratio, 8.0)
+
     def test_zip_analyze_and_export_via_job_manager(self) -> None:
         with TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

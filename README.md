@@ -26,7 +26,8 @@ Setiap citra dievaluasi secara paralel pada resolusi proporsional (*aspect-prese
 4. **Structure Tensor Coherence** — mendeteksi *motion blur* / sapuan searah dengan *guard* agar tekstur garis sejajar tidak salah ditolak.
 5. **Rasio Laplacian / Tenengrad** — membedakan citra tersapu (*smeared*) dari tepi tajam sejati.
 6. **2D FFT High-Frequency Energy Ratio (Hann Window)** — mengukur proporsi energi detail frekuensi tinggi di domain frekuensi.
-7. *(Opsional)* **Deduplikasi MD5 + 64-bit Perceptual dHash (LSH 4-band)** per folder/kelas.
+7. **Center-Subject ROI & Back-Focus Guard (`center_lap`, `back_focus_ratio`)** — membandingkan ketajaman area tengah 50%×50% (objek utama) terhadap tepi (latar belakang) agar foto *back-focused* (rumput/latar tepi tajam tetapi daun di tengah buram parah) otomatis ditolak tanpa salah membuang foto bokeh.
+8. *(Opsional)* **Deduplikasi MD5 + 64-bit Perceptual dHash (LSH 4-band)** per folder/kelas.
 
 Hasil dipetakan ke **3 Zona Keputusan**:
 - **`LOLOS_TAJAM`** → Tajam & jelas (**Terambil**).
