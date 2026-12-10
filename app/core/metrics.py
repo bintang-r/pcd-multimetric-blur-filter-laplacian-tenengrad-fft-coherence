@@ -51,10 +51,13 @@ class ImageAudit:
     coherence: float = 0.0
     lap_ten_ratio: float = 0.0
     fft_hf_ratio: float = 0.0
-    # Skor gabungan (0-100) & Keputusan 3-Zona
+    # Skor gabungan (0-100) & Keputusan 3-Zona + Info Duplikat
     quality_score: float = 0.0
     status: str = "PENDING"
     alasan: str = ""
+    dup_type: str = ""  # "" | "EKSAK_MD5" | "MIRIP_DHASH"
+    dup_of: str = ""  # rel_path file tajam yang dipertahankan
+    dup_hamming: int = -1
 
 
 def compute_dhash(gray_pil: Image.Image, hash_size: int = 8) -> int:
@@ -302,50 +305,73 @@ def apply_optional_deduplication(
     records: List[ImageAudit],
     hamming_thresh: int,
     include_soft_jelas: bool = True,
+    scope: str = "per_folder",
 ) -> None:
-    """Buang duplikat eksak (MD5) & near-duplicate visual (dHash) per folder/kelas."""
+    """Buang duplikat eksak (MD5) & near-duplicate visual (dHash) sambil mempertahankan versi tertajam."""
     pass_statuses = get_pass_statuses(include_soft_jelas)
     candidates = [r for r in records if r.status in pass_statuses]
-    candidates.sort(key=lambda x: x.quality_score, reverse=True)
+    candidates.sort(key=lambda x: (-x.quality_score, x.rel_path))
 
-    seen_md5_by_group: Dict[str, set[str]] = {}
-    buckets_by_group: Dict[str, List[Dict[int, List[int]]]] = {}
+    seen_md5_by_group: Dict[str, Dict[str, str]] = {}
+    buckets_by_group: Dict[str, List[Dict[int, List[Tuple[int, str]]]]] = {}
+    all_hashes_by_group: Dict[str, List[Tuple[int, str]]] = {}
 
     for r in candidates:
-        g = r.folder_kelas
-        seen_md5 = seen_md5_by_group.setdefault(g, set())
+        g = "__GLOBAL__" if scope == "global" else r.folder_kelas
+        seen_md5 = seen_md5_by_group.setdefault(g, {})
         if r.md5 and r.md5 in seen_md5:
+            master_rel = seen_md5[r.md5]
             r.status = "TOLAK_DUPLIKAT"
-            r.alasan = "Duplikat eksak (MD5 identik)"
+            r.dup_type = "EKSAK_MD5"
+            r.dup_of = master_rel
+            r.dup_hamming = 0
+            r.alasan = f"Duplikat eksak MD5 dari {Path(master_rel).name}"
             continue
 
         buckets = buckets_by_group.setdefault(g, [{}, {}, {}, {}])
+        all_hashes = all_hashes_by_group.setdefault(g, [])
         h = r.dhash
-        is_near_dup = False
-        if hamming_thresh >= 0:
-            bands = [(h >> (16 * b)) & 0xFFFF for b in range(4)]
-            checked = set()
-            for b in range(4):
-                for existing_h in buckets[b].get(bands[b], []):
-                    if existing_h in checked:
-                        continue
-                    checked.add(existing_h)
-                    if (h ^ existing_h).bit_count() <= hamming_thresh:
-                        is_near_dup = True
-                        break
-                if is_near_dup:
-                    break
+        matched_master: str = ""
+        matched_dist: int = -1
 
-        if is_near_dup:
+        if hamming_thresh >= 0:
+            if hamming_thresh <= 3:
+                bands = [(h >> (16 * b)) & 0xFFFF for b in range(4)]
+                checked: set[str] = set()
+                for b in range(4):
+                    for existing_h, existing_rel in buckets[b].get(bands[b], []):
+                        if existing_rel in checked:
+                            continue
+                        checked.add(existing_rel)
+                        dist = (h ^ existing_h).bit_count()
+                        if dist <= hamming_thresh:
+                            matched_master = existing_rel
+                            matched_dist = dist
+                            break
+                    if matched_master:
+                        break
+            else:
+                for existing_h, existing_rel in all_hashes:
+                    dist = (h ^ existing_h).bit_count()
+                    if dist <= hamming_thresh:
+                        matched_master = existing_rel
+                        matched_dist = dist
+                        break
+
+        if matched_master:
             r.status = "TOLAK_DUPLIKAT"
-            r.alasan = f"Near-duplicate visual (dHash Hamming <= {hamming_thresh})"
+            r.dup_type = "MIRIP_DHASH"
+            r.dup_of = matched_master
+            r.dup_hamming = matched_dist
+            r.alasan = f"Near-duplicate dHash (dist={matched_dist}) dari {Path(matched_master).name}"
             continue
 
         if r.md5:
-            seen_md5.add(r.md5)
+            seen_md5[r.md5] = r.rel_path
+        all_hashes.append((h, r.rel_path))
         for b in range(4):
             key = (h >> (16 * b)) & 0xFFFF
-            buckets[b].setdefault(key, []).append(h)
+            buckets[b].setdefault(key, []).append((h, r.rel_path))
 
 
 def build_audit_and_summary(
@@ -367,10 +393,13 @@ def build_audit_and_summary(
         n_cahaya = int((grp["status"] == "TOLAK_PENCAHAYAAN").sum())
         n_res = int((grp["status"] == "TOLAK_RESOLUSI").sum())
         n_dup = int((grp["status"] == "TOLAK_DUPLIKAT").sum())
+        n_dup_md5 = int(((grp["status"] == "TOLAK_DUPLIKAT") & (grp["dup_type"] == "EKSAK_MD5")).sum())
+        n_dup_dhash = int(((grp["status"] == "TOLAK_DUPLIKAT") & (grp["dup_type"] == "MIRIP_DHASH")).sum())
         n_rusak = int((grp["status"] == "TOLAK_RUSAK").sum())
         n_tolak = n_tot - n_lolos
         valid_all = grp[grp["status"] != "TOLAK_RUSAK"]
         valid_pass = grp[grp["status"].isin(pass_statuses)]
+        dup_saved_kb = float(grp.loc[grp["status"] == "TOLAK_DUPLIKAT", "file_size_kb"].sum())
         summary_rows.append(
             {
                 "Folder_Kelas": folder,
@@ -384,6 +413,9 @@ def build_audit_and_summary(
                 "Tolak_Cahaya": n_cahaya,
                 "Tolak_Resolusi": n_res,
                 "Tolak_Duplikat": n_dup,
+                "Duplikat_MD5": n_dup_md5,
+                "Duplikat_dHash": n_dup_dhash,
+                "Hemat_Duplikat_MB": round(dup_saved_kb / 1024.0, 2),
                 "Tolak_Rusak": n_rusak,
                 "Total_Ditolak": n_tolak,
                 "Skor_Sebelum": round(float(valid_all["quality_score"].mean()), 1) if len(valid_all) else 0.0,

@@ -23,6 +23,11 @@ EXPORT_FORMATS = {
     "folder": "Hanya Folder",
 }
 
+DEDUP_SCOPES = {
+    "per_folder": "Per folder/kelas",
+    "global": "Lintas seluruh folder",
+}
+
 PRESETS: Dict[str, Dict[str, float]] = {
     "Toleran (Rekomendasi - Soft Tetap Ambil)": {
         "max_coherence": 0.65,
@@ -109,7 +114,8 @@ class RunSettings:
     include_soft_jelas: bool = True
     rename_by_zone: bool = True
     save_before_archive: bool = True
-    dedup_enabled: bool = False
+    dedup_enabled: bool = True
+    dedup_scope: str = "per_folder"  # "per_folder" | "global"
     dhash_hamming: int = 2
     copy_original: bool = True
     resize_max: int = 0
@@ -139,6 +145,7 @@ class RunSettings:
 
         cfg["eval_max_side"] = 320
         cfg["dedup_enabled"] = bool(self.dedup_enabled)
+        cfg["dedup_scope"] = str(self.dedup_scope)
         cfg["dhash_hamming"] = int(self.dhash_hamming)
         cfg["include_soft_jelas"] = bool(self.include_soft_jelas)
         return cfg
