@@ -39,11 +39,15 @@ class ImageAudit:
     # Metrik pencahayaan & kontras
     brightness: float = 0.0
     contrast: float = 0.0
-    # 6 Metrik ketajaman & deteksi blur
+    # 7 Metrik ketajaman, fokus objek tengah & deteksi blur
     lap_var: float = 0.0
     tenengrad: float = 0.0
     patch_lap_top25: float = 0.0
     patch_ten_top25: float = 0.0
+    center_lap: float = 0.0
+    center_lap_max: float = 0.0
+    center_ten: float = 0.0
+    back_focus_ratio: float = 0.0
     coherence: float = 0.0
     lap_ten_ratio: float = 0.0
     fft_hf_ratio: float = 0.0
@@ -70,14 +74,18 @@ def compute_quality_score(
     fft_hf: float,
     coherence: float,
     lap_ten_ratio: float,
+    center_lap: float = 0.0,
+    back_focus_ratio: float = 0.0,
 ) -> float:
     """Skor kualitas gabungan 0..100 untuk perangkingan & grafik distribusi."""
-    s_lap = min(math.log1p(max(patch_lap, 0.0)) / math.log1p(2500.0), 1.0)
+    eff_lap = min(patch_lap, center_lap * 2.5) if (center_lap > 0.0 and back_focus_ratio > 6.0) else patch_lap
+    s_lap = min(math.log1p(max(eff_lap, 0.0)) / math.log1p(2500.0), 1.0)
     s_ten = min(math.log1p(max(patch_ten, 0.0)) / math.log1p(45000.0), 1.0)
     s_fft = min(max(fft_hf, 0.0) / 0.30, 1.0)
     s_rat = min(max(lap_ten_ratio, 0.0) / 0.045, 1.0)
     coh_penalty = max(0.0, (coherence - 0.55) / 0.45) * 0.35
-    raw = (0.30 * s_lap + 0.25 * s_ten + 0.30 * s_fft + 0.15 * s_rat) - coh_penalty
+    bf_penalty = min(0.35, max(0.0, (back_focus_ratio - 6.0) / 25.0) * 0.35) if center_lap < 25.0 else 0.0
+    raw = (0.30 * s_lap + 0.25 * s_ten + 0.30 * s_fft + 0.15 * s_rat) - coh_penalty - bf_penalty
     return round(max(0.0, min(1.0, raw)) * 100.0, 2)
 
 
@@ -138,12 +146,30 @@ def judge_image(rec: ImageAudit, cfg: dict) -> Tuple[str, str]:
             f"Spektrum detail sangat rendah (fft_hf={rec.fft_hf_ratio:.4f}, patch_lap={rec.patch_lap_top25:.1f})",
         )
 
+    # 3b) Fokus Meleset ke Latar Belakang (Back-Focus) atau Objek Tengah Buram Parah
+    min_center_lap = float(cfg.get("min_center_lap", 12.0))
+    bf_max_center = float(cfg.get("back_focus_max_center_lap", 18.0))
+    max_bf_ratio = float(cfg.get("max_back_focus_ratio", 8.0))
+
+    if rec.center_lap < bf_max_center and rec.back_focus_ratio > max_bf_ratio:
+        return (
+            "TOLAK_BLUR_PARAH",
+            f"Fokus meleset ke latar / objek tengah blur (cLap={rec.center_lap:.1f}, rasio_latar={rec.back_focus_ratio:.1f}x)",
+        )
+
+    if rec.center_lap < min_center_lap and rec.center_lap_max < min_center_lap * 1.8:
+        return (
+            "TOLAK_BLUR_PARAH",
+            f"Objek tengah buram/out-of-focus (cLap={rec.center_lap:.1f}, cLapMax={rec.center_lap_max:.1f})",
+        )
+
     # 4) LOLOS: pisahkan TAJAM vs SOFT_JELAS (keduanya tetap terambil)
     is_sharp = (
         rec.patch_lap_top25 >= cfg["sharp_patch_lap"]
         and rec.patch_ten_top25 >= cfg["sharp_patch_ten"]
         and rec.fft_hf_ratio >= cfg["sharp_fft_hf"]
         and rec.coherence <= cfg["max_coherence"] - 0.08
+        and rec.center_lap >= min_center_lap * 2.0
     )
     if is_sharp:
         return "LOLOS_TAJAM", "Tajam & jelas"
@@ -210,22 +236,38 @@ def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> 
             rec.coherence = float((2.0 * disc) / (tr + 1e-9))
             rec.lap_ten_ratio = float(rec.lap_var / (rec.tenengrad + 1e-9))
 
-            # 3) ROI Patch Sharpness Top-25% (Grid 4x4)
+            # 3) ROI Patch Sharpness Top-25% + Center-Subject ROI vs Border (Grid 4x4)
             ph, pw = max(8, nh // 4), max(8, nw // 4)
             p_laps: List[float] = []
             p_tens: List[float] = []
+            center_laps: List[float] = []
+            center_tens: List[float] = []
+            border_laps: List[float] = []
             for r in range(4):
                 r0 = r * ph
                 r1 = nh if r == 3 else (r + 1) * ph
                 for c in range(4):
                     c0 = c * pw
                     c1 = nw if c == 3 else (c + 1) * pw
-                    p_laps.append(float(np.var(lap[r0:r1, c0:c1])))
-                    p_tens.append(float(np.mean(g2[r0:r1, c0:c1])))
+                    v_lap = float(np.var(lap[r0:r1, c0:c1]))
+                    v_ten = float(np.mean(g2[r0:r1, c0:c1]))
+                    p_laps.append(v_lap)
+                    p_tens.append(v_ten)
+                    if r in (1, 2) and c in (1, 2):
+                        center_laps.append(v_lap)
+                        center_tens.append(v_ten)
+                    else:
+                        border_laps.append(v_lap)
             p_laps.sort(reverse=True)
             p_tens.sort(reverse=True)
+            border_laps.sort(reverse=True)
             rec.patch_lap_top25 = float(np.mean(p_laps[:4]))
             rec.patch_ten_top25 = float(np.mean(p_tens[:4]))
+            rec.center_lap = float(np.mean(center_laps))
+            rec.center_lap_max = float(max(center_laps))
+            rec.center_ten = float(np.mean(center_tens))
+            border_top4 = float(np.mean(border_laps[:4]))
+            rec.back_focus_ratio = float(border_top4 / (rec.center_lap + 1e-6))
 
             # 4) 2D FFT High-Frequency Energy Ratio (Hann window)
             win = np.outer(np.hanning(nh), np.hanning(nw)).astype(np.float32)
@@ -244,6 +286,8 @@ def evaluate_single_image(item: Tuple[Path, str], root_dir: Path, cfg: dict) -> 
                 rec.fft_hf_ratio,
                 rec.coherence,
                 rec.lap_ten_ratio,
+                center_lap=rec.center_lap,
+                back_focus_ratio=rec.back_focus_ratio,
             )
             rec.status, rec.alasan = judge_image(rec, cfg)
 

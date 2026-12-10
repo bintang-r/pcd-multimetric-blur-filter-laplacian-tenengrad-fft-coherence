@@ -32,6 +32,9 @@ PRESETS: Dict[str, Dict[str, float]] = {
         "min_tenengrad": 350.0,
         "min_patch_tenengrad": 900.0,
         "min_patch_lap": 22.0,
+        "min_center_lap": 12.0,
+        "back_focus_max_center_lap": 18.0,
+        "max_back_focus_ratio": 8.0,
         "min_fft_hf": 0.015,
         "min_ratio": 0.0045,
         "sharp_patch_lap": 150.0,
@@ -50,6 +53,9 @@ PRESETS: Dict[str, Dict[str, float]] = {
         "min_tenengrad": 600.0,
         "min_patch_tenengrad": 1800.0,
         "min_patch_lap": 45.0,
+        "min_center_lap": 20.0,
+        "back_focus_max_center_lap": 26.0,
+        "max_back_focus_ratio": 6.0,
         "min_fft_hf": 0.030,
         "min_ratio": 0.0080,
         "sharp_patch_lap": 200.0,
@@ -68,6 +74,9 @@ PRESETS: Dict[str, Dict[str, float]] = {
         "min_tenengrad": 1200.0,
         "min_patch_tenengrad": 3500.0,
         "min_patch_lap": 90.0,
+        "min_center_lap": 35.0,
+        "back_focus_max_center_lap": 40.0,
+        "max_back_focus_ratio": 4.5,
         "min_fft_hf": 0.060,
         "min_ratio": 0.0150,
         "sharp_patch_lap": 280.0,
@@ -93,6 +102,7 @@ class RunSettings:
     custom_min_tenengrad: float = 350.0
     custom_min_patch_tenengrad: float = 900.0
     custom_min_patch_lap: float = 22.0
+    custom_min_center_lap: float = 12.0
     custom_min_fft_hf: float = 0.015
     custom_min_ratio: float = 0.0045
     export_format: str = "zip"  # "zip" | "both" | "folder"
@@ -118,6 +128,8 @@ class RunSettings:
                     "min_tenengrad": float(self.custom_min_tenengrad),
                     "min_patch_tenengrad": float(self.custom_min_patch_tenengrad),
                     "min_patch_lap": float(self.custom_min_patch_lap),
+                    "min_center_lap": float(self.custom_min_center_lap),
+                    "back_focus_max_center_lap": max(18.0, float(self.custom_min_center_lap) * 1.5),
                     "min_fft_hf": float(self.custom_min_fft_hf),
                     "min_ratio": float(self.custom_min_ratio),
                 }
