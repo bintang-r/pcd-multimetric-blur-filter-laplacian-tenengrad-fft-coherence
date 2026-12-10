@@ -246,6 +246,7 @@ class JobManager:
                     records,
                     int(cfg["dhash_hamming"]),
                     include_soft_jelas=settings.include_soft_jelas,
+                    scope=settings.dedup_scope,
                 )
                 self._update_progress("dedup", 1, 1, "Deduplikasi selesai.", overall_percent=92.0)
 
@@ -281,6 +282,9 @@ class JobManager:
                         "folder_kelas": r.folder_kelas,
                         "status": r.status,
                         "alasan": r.alasan,
+                        "dup_type": r.dup_type,
+                        "dup_of": r.dup_of,
+                        "dup_hamming": r.dup_hamming,
                         "quality_score": r.quality_score,
                         "patch_lap_top25": round(r.patch_lap_top25, 1),
                         "coherence": round(r.coherence, 3),
@@ -542,6 +546,7 @@ class JobManager:
                 ("grafik_03", "Rincian Komposisi Status 3-Zona"),
                 ("grafik_04", "Peta Sebaran Multi-Metrik Ketajaman Citra"),
                 ("grafik_05", "Distribusi Skor Kualitas (0–100) Sebelum vs Sesudah"),
+                ("grafik_06", "Analisis Deduplikasi (MD5 Eksak vs Near-Duplicate dHash)"),
             ]
             charts = [
                 {
@@ -552,6 +557,14 @@ class JobManager:
                 for k, title in charts_meta
                 if k in self._chart_paths
             ]
+
+            tot_dup = int((df_a["status"] == "TOLAK_DUPLIKAT").sum())
+            has_dup_type = "dup_type" in df_a.columns
+            tot_dup_md5 = int(((df_a["status"] == "TOLAK_DUPLIKAT") & (df_a["dup_type"] == "EKSAK_MD5")).sum()) if has_dup_type else 0
+            tot_dup_dhash = int(((df_a["status"] == "TOLAK_DUPLIKAT") & (df_a["dup_type"] == "MIRIP_DHASH")).sum()) if has_dup_type else 0
+            dup_saved_mb = round(
+                float(df_a.loc[df_a["status"] == "TOLAK_DUPLIKAT", "file_size_kb"].sum()) / 1024.0, 2
+            )
 
             return {
                 "run_id": run_id,
@@ -564,6 +577,14 @@ class JobManager:
                 "rename_by_zone": bool(self._settings.rename_by_zone),
                 "save_before_archive": bool(self._settings.save_before_archive),
                 "dedup_enabled": self._settings.dedup_enabled,
+                "dedup_scope": self._settings.dedup_scope,
+                "dedup_summary": {
+                    "total_duplikat": tot_dup,
+                    "duplikat_md5": tot_dup_md5,
+                    "duplikat_dhash": tot_dup_dhash,
+                    "persen_duplikat": round(tot_dup * 100.0 / max(tot_all, 1), 1),
+                    "hemat_mb": dup_saved_mb,
+                },
                 "kpi": {
                     "total_sebelum": tot_all,
                     "total_terambil": tot_pass,
@@ -653,6 +674,9 @@ class JobManager:
                 "folder_kelas": r.folder_kelas,
                 "status": r.status,
                 "alasan": r.alasan,
+                "dup_type": r.dup_type,
+                "dup_of": r.dup_of,
+                "dup_hamming": r.dup_hamming,
                 "width": r.width,
                 "height": r.height,
                 "file_size_kb": r.file_size_kb,
@@ -717,6 +741,7 @@ class JobManager:
         raw_settings.setdefault("rename_by_zone", True)
         raw_settings.setdefault("save_before_archive", True)
         raw_settings.setdefault("custom_min_center_lap", 12.0)
+        raw_settings.setdefault("dedup_scope", "per_folder")
         settings = RunSettings(**raw_settings)
         df_audit, df_summary = build_audit_and_summary(
             records,

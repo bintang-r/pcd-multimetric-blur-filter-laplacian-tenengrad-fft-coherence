@@ -12,12 +12,13 @@ from typing import Any, Dict, List, Optional
 from PIL import Image, ImageOps, ImageTk
 
 from app import __version__
-from app.config import DEFAULT_PRESET, EXPORT_FORMATS, PRESETS, RunSettings
+from app.config import DEDUP_SCOPES, DEFAULT_PRESET, EXPORT_FORMATS, PRESETS, RunSettings
 from app.gui.inspector import ImageInspectorDialog, open_in_explorer
 from app.gui.theme import FONTS, PALETTE, apply_theme, enable_dpi_awareness
 from app.services.job_manager import JobManager
 
 EXPORT_LABEL_TO_CODE = {v: k for k, v in EXPORT_FORMATS.items()}
+DEDUP_SCOPE_LABEL_TO_CODE = {v: k for k, v in DEDUP_SCOPES.items()}
 
 REJECTION_LABELS = [
     ("TOLAK_BLUR_PARAH", "Blur parah / Out-of-focus"),
@@ -29,25 +30,30 @@ REJECTION_LABELS = [
 ]
 
 CHART_BUTTONS = [
-    ("grafik_01", "1. Ringkasan Total"),
-    ("grafik_02", "2. Per Folder/Kelas"),
-    ("grafik_03", "3. Status 3-Zona"),
-    ("grafik_04", "4. Peta Metrik Blur"),
-    ("grafik_05", "5. Distribusi Skor"),
+    ("grafik_01", "1. Total & %"),
+    ("grafik_02", "2. Per Kelas"),
+    ("grafik_03", "3. Status Zona"),
+    ("grafik_04", "4. Peta Blur"),
+    ("grafik_05", "5. Skor"),
+    ("grafik_06", "6. Analisis Duplikat"),
 ]
 
 ZONE_META = {
     "rejected": (
-        "Zona 1: Ditolak (Borderline -> Terburuk)",
-        "Menampilkan foto yang ditolak mulai dari skor tertinggi agar mudah memastikan tidak ada foto layak ikut terbuang.",
+        "Zona 1: Ditolak Blur",
+        "Menampilkan foto ditolak (blur/motion/cahaya) mulai dari skor tertinggi agar mudah mengecek batas penolakan.",
     ),
     "soft": (
-        "Zona 2: Lolos Soft Jelas",
-        "Menampilkan foto paling soft yang tetap dipertahankan (LOLOS_SOFT_JELAS) karena objek utamanya masih jelas.",
+        "Zona 2: Soft Jelas",
+        "Menampilkan foto paling soft yang tetap jelas dilihat (LOLOS_SOFT_JELAS).",
     ),
     "sharp": (
         "Zona 3: Lolos Tajam",
         "Sampel merata foto tajam berkualitas tinggi (LOLOS_TAJAM) dari seluruh folder/kelas.",
+    ),
+    "duplicate": (
+        "Zona 4: Duplikat Dibuang",
+        "Foto duplikat eksak (MD5) & near-duplicate visual (dHash) yang dibuang sementara versi tertajamnya tetap dipertahankan.",
     ),
 }
 
@@ -117,7 +123,8 @@ class FilterCitraApp(tk.Tk):
         self.var_include_soft = tk.BooleanVar(value=True)
         self.var_rename_zone = tk.BooleanVar(value=True)
         self.var_save_before = tk.BooleanVar(value=True)
-        self.var_dedup = tk.BooleanVar(value=False)
+        self.var_dedup = tk.BooleanVar(value=True)
+        self.var_dedup_scope = tk.StringVar(value=DEDUP_SCOPES["per_folder"])
         self.var_hamming = tk.IntVar(value=2)
         self.var_copy_orig = tk.BooleanVar(value=True)
         self.var_resize_max = tk.IntVar(value=0)
@@ -294,10 +301,18 @@ class FilterCitraApp(tk.Tk):
             state="readonly",
         ).pack(fill="x", pady=(0, 6))
 
-        ttk.Checkbutton(inner, text="Aktifkan deduplikasi (MD5 + dHash)", variable=self.var_dedup, command=self._toggle_dedup_panel).pack(anchor="w")
-        self.frm_dedup = tk.Frame(inner, bg=PALETTE["surface_alt"], padx=8, pady=6)
-        tk.Label(self.frm_dedup, text="Batas Hamming dHash:", bg=PALETTE["surface_alt"], fg=PALETTE["ink_muted"], font=FONTS["small"]).pack(side="left")
-        ttk.Spinbox(self.frm_dedup, from_=0, to=16, textvariable=self.var_hamming, width=6).pack(side="right")
+        self.chk_dedup = ttk.Checkbutton(inner, text="Buang foto duplikat (MD5 + dHash)", variable=self.var_dedup, command=self._toggle_dedup_panel)
+        self.chk_dedup.pack(anchor="w")
+        self.frm_dedup = tk.Frame(inner, bg=PALETTE["surface_alt"], padx=8, pady=6, highlightbackground=PALETTE["border"], highlightthickness=1)
+        row_d1 = tk.Frame(self.frm_dedup, bg=PALETTE["surface_alt"])
+        row_d1.pack(fill="x")
+        tk.Label(row_d1, text="Batas Hamming dHash:", bg=PALETTE["surface_alt"], fg=PALETTE["ink_muted"], font=FONTS["small"]).pack(side="left")
+        ttk.Spinbox(row_d1, from_=0, to=16, textvariable=self.var_hamming, width=6).pack(side="right")
+        row_d2 = tk.Frame(self.frm_dedup, bg=PALETTE["surface_alt"])
+        row_d2.pack(fill="x", pady=(5, 0))
+        tk.Label(row_d2, text="Cakupan:", bg=PALETTE["surface_alt"], fg=PALETTE["ink_muted"], font=FONTS["small"]).pack(side="left")
+        ttk.Combobox(row_d2, textvariable=self.var_dedup_scope, values=list(DEDUP_SCOPES.values()), state="readonly", width=18).pack(side="right")
+        self.frm_dedup.pack(fill="x", pady=(4, 4))
 
         ttk.Checkbutton(inner, text="Salin file asli tanpa kompres ulang", variable=self.var_copy_orig, command=self._toggle_reencode_panel).pack(anchor="w", pady=(4, 0))
         self.frm_reencode = tk.Frame(inner, bg=PALETTE["surface_alt"], padx=8, pady=6)
@@ -455,17 +470,18 @@ class FilterCitraApp(tk.Tk):
         tbl_wrap = tk.Frame(tab, bg=PALETTE["surface"])
         tbl_wrap.pack(fill="both", expand=True)
 
-        cols = ("folder", "sebelum", "terambil", "tajam", "soft", "ditolak", "pct_ok", "pct_no")
+        cols = ("folder", "sebelum", "terambil", "tajam", "soft", "duplikat", "ditolak", "pct_ok", "pct_no")
         self.tree_summary = ttk.Treeview(tbl_wrap, columns=cols, show="headings", height=6)
         headers = [
-            ("folder", "Folder / Kelas", 240, "w"),
-            ("sebelum", "Sebelum", 85, "e"),
-            ("terambil", "Terambil", 90, "e"),
-            ("tajam", "Tajam", 80, "e"),
-            ("soft", "Soft", 80, "e"),
-            ("ditolak", "Ditolak", 85, "e"),
-            ("pct_ok", "% Terambil", 95, "e"),
-            ("pct_no", "% Ditolak", 95, "e"),
+            ("folder", "Folder / Kelas", 205, "w"),
+            ("sebelum", "Sebelum", 75, "e"),
+            ("terambil", "Terambil", 80, "e"),
+            ("tajam", "Tajam", 70, "e"),
+            ("soft", "Soft", 65, "e"),
+            ("duplikat", "Duplikat", 75, "e"),
+            ("ditolak", "Ditolak", 75, "e"),
+            ("pct_ok", "% Terambil", 88, "e"),
+            ("pct_no", "% Ditolak", 85, "e"),
         ]
         for cid, txt, w, anc in headers:
             self.tree_summary.heading(cid, text=txt, anchor=anc)
@@ -491,12 +507,26 @@ class FilterCitraApp(tk.Tk):
             cnt_lbl.pack(side="right")
             self._rej_labels[code] = cnt_lbl
 
+        self.lbl_dedup_summary = tk.Label(
+            tab,
+            text="Analisis Duplikat: Menunggu analisis...",
+            bg=PALETTE["bg"],
+            fg=PALETTE["ink"],
+            font=FONTS["mono"],
+            padx=10,
+            pady=6,
+            anchor="w",
+            highlightbackground=PALETTE["border"],
+            highlightthickness=1,
+        )
+        self.lbl_dedup_summary.pack(fill="x", pady=(8, 0))
+
     # -------------------------------------------------------------------------
-    # TAB 2: 5 GRAFIK DIAGNOSTIK
+    # TAB 2: 6 GRAFIK DIAGNOSTIK & ANALISIS DUPLIKAT
     # -------------------------------------------------------------------------
     def _build_tab_charts(self) -> None:
         tab = tk.Frame(self.notebook, bg=PALETTE["surface"], padx=12, pady=12)
-        self.notebook.add(tab, text="Grafik Diagnostik (5)")
+        self.notebook.add(tab, text="Grafik Diagnostik (6)")
 
         bar = tk.Frame(tab, bg=PALETTE["surface"])
         bar.pack(fill="x", pady=(0, 8))
@@ -712,7 +742,7 @@ class FilterCitraApp(tk.Tk):
 
     def _toggle_dedup_panel(self) -> None:
         if self.var_dedup.get():
-            self.frm_dedup.pack(fill="x", pady=(4, 4))
+            self.frm_dedup.pack(fill="x", pady=(4, 4), after=self.chk_dedup)
         else:
             self.frm_dedup.pack_forget()
 
@@ -779,6 +809,7 @@ class FilterCitraApp(tk.Tk):
             rename_by_zone=bool(self.var_rename_zone.get()),
             save_before_archive=bool(self.var_save_before.get()),
             dedup_enabled=bool(self.var_dedup.get()),
+            dedup_scope=DEDUP_SCOPE_LABEL_TO_CODE.get(self.var_dedup_scope.get(), "per_folder"),
             dhash_hamming=int(self.var_hamming.get()),
             copy_original=bool(self.var_copy_orig.get()),
             resize_max=int(self.var_resize_max.get()),
@@ -930,6 +961,7 @@ class FilterCitraApp(tk.Tk):
                     _fmt_num(row["Data_Sesudah (Terambil)"]),
                     _fmt_num(row["Tajam"]),
                     _fmt_num(row["Soft_Terambil"]),
+                    _fmt_num(row.get("Duplikat", 0)),
                     _fmt_num(row["Ditolak"]),
                     f"{row['Persen_Terambil (%)']}%",
                     f"{row['Persen_Ditolak (%)']}%",
@@ -937,10 +969,24 @@ class FilterCitraApp(tk.Tk):
                 tags=("total_row",) if is_tot else (),
             )
 
-        # Rincian penolakan
+        # Rincian penolakan & Analisis Duplikat
         rej_map = res.get("rejection_breakdown", {})
         for code, lbl in self._rej_labels.items():
             lbl.configure(text=_fmt_num(rej_map.get(code, 0)))
+
+        ds = res.get("dedup_summary") or {}
+        if res.get("dedup_enabled", True):
+            self.lbl_dedup_summary.configure(
+                text=(
+                    f"Analisis Duplikat ({DEDUP_SCOPES.get(res.get('dedup_scope', 'per_folder'), 'Per folder')}): "
+                    f"{_fmt_num(ds.get('total_duplikat', 0))} dibuang ({ds.get('persen_duplikat', 0)}%)  |  "
+                    f"Eksak MD5: {_fmt_num(ds.get('duplikat_md5', 0))}  |  "
+                    f"Mirip dHash: {_fmt_num(ds.get('duplikat_dhash', 0))}  |  "
+                    f"Hemat: {ds.get('hemat_mb', 0):.2f} MB"
+                )
+            )
+        else:
+            self.lbl_dedup_summary.configure(text="Analisis Duplikat: Nonaktif (centang 'Buang foto duplikat' untuk mengaktifkan)")
 
         # Dropdown folder di tab audit
         self.cmb_folder.configure(values=["ALL"] + res.get("folders", []))
@@ -984,6 +1030,9 @@ class FilterCitraApp(tk.Tk):
                 self.var_include_soft.set(bool(restored.get("include_soft_jelas", True)))
                 self.var_rename_zone.set(bool(restored.get("rename_by_zone", True)))
                 self.var_save_before.set(bool(restored.get("save_before_archive", True)))
+                self.var_dedup.set(bool(restored.get("dedup_enabled", True)))
+                self.var_dedup_scope.set(DEDUP_SCOPES.get(restored.get("dedup_scope", "per_folder"), DEDUP_SCOPES["per_folder"]))
+                self._toggle_dedup_panel()
                 self._load_results()
         except Exception:
             pass
@@ -1036,6 +1085,9 @@ class FilterCitraApp(tk.Tk):
             self.var_include_soft.set(bool(res.get("include_soft_jelas", True)))
             self.var_rename_zone.set(bool(res.get("rename_by_zone", True)))
             self.var_save_before.set(bool(res.get("save_before_archive", True)))
+            self.var_dedup.set(bool(res.get("dedup_enabled", True)))
+            self.var_dedup_scope.set(DEDUP_SCOPES.get(res.get("dedup_scope", "per_folder"), DEDUP_SCOPES["per_folder"]))
+            self._toggle_dedup_panel()
             self._load_results()
             self.notebook.select(0)
         except Exception as exc:
@@ -1176,22 +1228,43 @@ class FilterCitraApp(tk.Tk):
             meta.pack(fill="x")
             short_nm = item["filename"] if len(item["filename"]) <= 24 else item["filename"][:21] + "..."
             tk.Label(meta, text=short_nm, bg=PALETTE["surface"], fg=PALETTE["ink"], font=FONTS["body_bold"], anchor="w").pack(fill="x")
-            tk.Label(
-                meta,
-                text=f"Skor: {item['quality_score']:.1f} | pLap: {item['patch_lap_top25']:.0f}",
-                bg=PALETTE["surface"],
-                fg=PALETTE["ink_muted"],
-                font=FONTS["small"],
-                anchor="w",
-            ).pack(fill="x")
-            tk.Label(
-                meta,
-                text=f"Coh: {item['coherence']:.2f} | FFT: {item['fft_hf_ratio']:.3f} • {item['status'].replace('TOLAK_', '').replace('LOLOS_', '')}",
-                bg=PALETTE["surface"],
-                fg=PALETTE["primary"] if item["status"].startswith("LOLOS") else PALETTE["danger"],
-                font=FONTS["small"],
-                anchor="w",
-            ).pack(fill="x")
+            if item["status"] == "TOLAK_DUPLIKAT":
+                dup_lbl = item.get("dup_type") or "DUPLIKAT"
+                master_nm = Path(item.get("dup_of") or "").name
+                short_m = master_nm if len(master_nm) <= 18 else master_nm[:15] + "..."
+                tk.Label(
+                    meta,
+                    text=f"{dup_lbl} (d={item.get('dup_hamming', 0)}) | Skor: {item['quality_score']:.1f}",
+                    bg=PALETTE["surface"],
+                    fg="#4F46E5",
+                    font=FONTS["small"],
+                    anchor="w",
+                ).pack(fill="x")
+                tk.Label(
+                    meta,
+                    text=f"Sama dgn: {short_m}",
+                    bg=PALETTE["surface"],
+                    fg=PALETTE["ink_muted"],
+                    font=FONTS["small"],
+                    anchor="w",
+                ).pack(fill="x")
+            else:
+                tk.Label(
+                    meta,
+                    text=f"Skor: {item['quality_score']:.1f} | pLap: {item['patch_lap_top25']:.0f}",
+                    bg=PALETTE["surface"],
+                    fg=PALETTE["ink_muted"],
+                    font=FONTS["small"],
+                    anchor="w",
+                ).pack(fill="x")
+                tk.Label(
+                    meta,
+                    text=f"Coh: {item['coherence']:.2f} | FFT: {item['fft_hf_ratio']:.3f} • {item['status'].replace('TOLAK_', '').replace('LOLOS_', '')}",
+                    bg=PALETTE["surface"],
+                    fg=PALETTE["primary"] if item["status"].startswith("LOLOS") else PALETTE["danger"],
+                    font=FONTS["small"],
+                    anchor="w",
+                ).pack(fill="x")
 
             def _open_item(_e: Any, rec_item: Dict[str, Any] = item) -> None:
                 path = self.manager.get_record_filepath(int(rec_item["index"]))
