@@ -1,0 +1,41 @@
+======================================================================================
+  LAPORAN SELEKSI CITRA BLUR MULTI-METRIK (MODE: AMBIL SEMUA)
+======================================================================================
+Preset Toleransi  : Toleran (Rekomendasi - Soft Tetap Ambil)
+Ambil Soft Jelas  : Ya (Tajam + Soft Jelas)
+Penamaan File     : Otomatis (tajam.001.001, soft.001.002)
+Sumber Input      : C:\_perkuliahan\SEMESTER 7\CITRA DIGITAL\DATASET\sebelum_seleksi
+Output Seleksi    : C:\_perkuliahan\SEMESTER 7\CITRA DIGITAL\HASIL-SELEKSI-DATASET\hasil_seleksi.zip
+Arsip Sebelum     : C:\_perkuliahan\SEMESTER 7\CITRA DIGITAL\HASIL-SELEKSI-DATASET\sebelum_hasil.zip
+Arsip Ditolak     : C:\_perkuliahan\SEMESTER 7\CITRA DIGITAL\HASIL-SELEKSI-DATASET\ditolak.zip
+Deduplikasi       : Aktif
+
+--------------------------------------------------------------------------------------
+1. RINGKASAN PER FOLDER / KELAS
+--------------------------------------------------------------------------------------
+Folder/Kelas                   |   Awal |  Tajam |   Soft | Terambil | Ditolak | %Lolos
+--------------------------------------------------------------------------------------
+Bercak/Berpenyakit             |  6,382 |  1,288 |    814 |    2,102 |   4,280 |  32.9%
+Bercak/Sehat                   |  1,958 |    884 |    400 |    1,284 |     674 |  65.6%
+Blas/Berpenyakit               | 12,662 |  3,339 |  1,257 |    4,596 |   8,066 |  36.3%
+Blas/Sehat                     |  1,958 |    853 |    384 |    1,237 |     721 |  63.2%
+Hawar Daun/Berpenyakit         |  6,398 |  1,231 |  1,015 |    2,246 |   4,152 |  35.1%
+Hawar Daun/Sehat               |  1,957 |    805 |    428 |    1,233 |     724 |  63.0%
+Hawar Pelepah/Berpenyakit      |  3,765 |  1,018 |    264 |    1,282 |   2,483 |  34.1%
+Hawar Pelepah/Sehat            |  1,957 |    835 |    408 |    1,243 |     714 |  63.5%
+Tungro/Berpenyakit             |  5,852 |  1,931 |    751 |    2,682 |   3,170 |  45.8%
+Tungro/Sehat                   |  1,957 |    865 |    395 |    1,260 |     697 |  64.4%
+--------------------------------------------------------------------------------------
+TOTAL                          | 44,846 | 13,049 |  6,116 |   19,165 |  25,681 |  42.7%
+
+--------------------------------------------------------------------------------------
+2. RINCIAN PENOLAKAN
+--------------------------------------------------------------------------------------
+  - Blur Parah / Out-of-Focus  : 1,690 citra
+  - Motion Blur / Tersapu      : 6,743 citra
+  - Gelap / Silau / Polos      : 9 citra
+  - Resolusi Terlalu Kecil     : 0 citra
+  - Duplikat (MD5/dHash)       : 17,238 citra (Eksak MD5: 9,089 | Mirip dHash: 8,149 | Hemat: 3131.68 MB)
+  - File Korup / Rusak         : 1 citra
+  - Soft Jelas Tidak Diambil   : 0 citra
+======================================================================================
